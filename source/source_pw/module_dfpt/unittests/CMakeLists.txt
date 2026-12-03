@@ -34,6 +34,7 @@ addtest(
   TARGET MODULE_DFPT_pert_serial
   LIBS parameter dfpt_planewave_serial device base symmetry
   SOURCES test_dfpt_pert.cpp
+          test_dfpt_projectors.cpp
           ../dfpt_pert.cpp
           ../dfpt_pert_vkb.cpp
           ../dfpt_pert_nl.cpp
