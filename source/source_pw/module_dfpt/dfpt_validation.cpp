@@ -16,8 +16,8 @@ void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional,
     if (ibz_requested && q_fractional.norm2() >= gamma_norm2)
     {
         ModuleBase::WARNING_QUIT(
-            "DFPT", "non-Gamma response with a symmetry-reduced k mesh is not implemented; use symmetry -1 "
-                    "until per-q k-pair lists and small-group response phases are activated together");
+            "DFPT", "non-Gamma response symmetry requires the original uniform Monkhorst-Pack mesh; "
+                    "this k list cannot supply a complete response mesh. Use a uniform mesh or use symmetry -1");
     }
 }
 
@@ -94,6 +94,54 @@ void validate_insulating_occupations(const ModuleBase::matrix &weights, const Mo
     if (lowest_empty - highest_occupied <= gap_floor)
     {
         ModuleBase::WARNING_QUIT("DFPT", "the occupied/empty indirect gap is closed; metallic DFPT is not supported");
+    }
+}
+
+int response_band_count(int requested, int occupied, int capacity)
+{
+    if (occupied < 1 || requested < occupied || capacity < occupied)
+    {
+        ModuleBase::WARNING_QUIT("DFPT", "response basis cannot hold all occupied states");
+    }
+    return std::min(requested, capacity);
+}
+
+void validate_response_spectra(const std::vector<std::vector<double>> &spectra, int occupied)
+{
+    if (occupied < 1 || spectra.empty())
+    {
+        ModuleBase::WARNING_QUIT("DFPT", "missing occupied response spectrum");
+    }
+    double highest_occupied = -std::numeric_limits<double>::infinity();
+    double lowest_empty = std::numeric_limits<double>::infinity();
+    for (const std::vector<double> &row : spectra)
+    {
+        const int size = static_cast<int>(row.size());
+        if (size < occupied)
+        {
+            ModuleBase::WARNING_QUIT("DFPT", "response spectrum has fewer states than occupied bands");
+        }
+        for (int band = 0; band < size; ++band)
+        {
+            const double energy = row[band];
+            if (!std::isfinite(energy))
+            {
+                ModuleBase::WARNING_QUIT("DFPT", "nonfinite response eigenvalue");
+            }
+            if (band < occupied)
+            {
+                highest_occupied = std::max(highest_occupied, energy);
+            }
+            else
+            {
+                lowest_empty = std::min(lowest_empty, energy);
+            }
+        }
+    }
+    const double gap_floor = 1.0e-10; // Same insulating boundary as the ground-state validator, in Ry.
+    if (lowest_empty - highest_occupied <= gap_floor)
+    {
+        ModuleBase::WARNING_QUIT("DFPT", "the occupied/empty gap across k and k+q spectra is closed");
     }
 }
 

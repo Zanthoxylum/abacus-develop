@@ -83,6 +83,7 @@ addtest(
           ../dfpt_phon_ewald.cpp
           ../dfpt_phon_elec.cpp
           ../dfpt_nscf.cpp
+          ../dfpt_validation.cpp
           # Shared Ewald neighbor-shell generator (ion_ion real-space sum);
           # raw sources because hamilt_general is an MPI-ABI object library
           ../../../source_hamilt/module_ewald/h_ewald_pw.cpp
@@ -218,7 +219,10 @@ if(ENABLE_MPI)
             ../dfpt_validation.cpp
             ../dfpt_pw_run.cpp
             ../dfpt_pw_orbit.cpp
+            ../dfpt_pw_mesh.cpp
             ../dfpt_symm.cpp
+            ../dfpt_symm_q.cpp
+            ../dfpt_response_mesh.cpp
             ../dfpt_pw_solve.cpp
             ../dfpt_pw_q0.cpp
             ../dfpt_pw_data.cpp
@@ -261,4 +265,5 @@ addtest(
   TARGET MODULE_DFPT_symm_serial
   LIBS parameter dfpt_planewave_serial device base symmetry
   SOURCES test_dfpt_symm.cpp test_dfpt_symm_rotate.cpp test_dfpt_symm_modes.cpp
-          ../dfpt_symm.cpp)
+          test_dfpt_symm_q.cpp test_dfpt_response_mesh.cpp
+          ../dfpt_symm.cpp ../dfpt_symm_q.cpp ../dfpt_response_mesh.cpp)
