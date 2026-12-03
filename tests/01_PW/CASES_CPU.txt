@@ -1,4 +1,6 @@
 dfpt_si_q_symm
+dfpt_si_q_full
+dfpt_si_q_weighted
 nscf_out_pot
 scf_out_elf
 scf_out_ldos
