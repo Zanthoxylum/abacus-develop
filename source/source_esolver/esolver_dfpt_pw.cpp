@@ -21,6 +21,7 @@
 #include "source_pw/module_dfpt/dfpt_pert.h"
 #include "source_pw/module_dfpt/dfpt_pw.h"
 #include "source_pw/module_dfpt/dfpt_rho.h"
+#include "source_pw/module_dfpt/dfpt_symm.h"
 #include "source_pw/module_dfpt/dfpt_validation.h"
 #include "source_pw/module_dfpt/dfpt_write_dyn.h"
 #ifdef __LIBXC
@@ -308,6 +309,13 @@ void ESolver_DFPT_PW::init_dfpt(UnitCell &ucell)
         ModuleBase::WARNING_QUIT("ESolver_DFPT_PW::init_dfpt", "charge is not on the rho grid (DFPT supports NCPP)");
     }
 
+    const int gs_full_mesh_count = static_cast<int>(this->kv.kvec_c_full.size());
+    const int gs_representative_count = this->stp.psi_cpu->get_nk();
+    const bool gs_time_reversal_reduced = ModuleDFPT::has_gamma_tr_reduction(
+        ModuleSymmetry::Symmetry::symm_flag, ucell.symm.nrotk, gs_full_mesh_count, gs_representative_count,
+        this->kv.kstars);
+
+
     // converged effective potential on the shared rho grid (row 0: nspin = 1)
     const ModuleBase::matrix &veff_smooth = this->pelec->pot->get_veff_smooth();
     if (veff_smooth.nc != this->pw_rho->nrxx)
@@ -475,7 +483,8 @@ void ESolver_DFPT_PW::init_dfpt(UnitCell &ucell)
     // merge both features: myrank from dyn output (guarded wrapper),
     // vxc_r from nlcc (context-based init)
     const int myrank = ModuleBase::world_comm_domain().rank();
-    const ModuleDFPT::DFPT_PW_InitContext ctx{&ucell, this->stp.psi_cpu, this->pw_rho, this->pw_wfc, &this->sf, &veff_r,
+    const ModuleDFPT::DFPT_PW_InitContext ctx{gs_time_reversal_reduced,
+        &ucell, this->stp.psi_cpu, this->pw_rho, this->pw_wfc, &this->sf, &veff_r,
         &this->pelec->wg, &this->pelec->ekb, xc_adapter_, nelec_, ecutwfc_, dft_plus_u_ ? this->dftu_.get() : nullptr,
         myrank, &vxc_r};
     dfpt_->init(ctx);
