@@ -2,6 +2,7 @@ dfpt_si_q_symm
 dfpt_si_q_full
 dfpt_si_q_weighted
 dfpt_sic_q_tr
+dfpt_sic_q_star
 nscf_out_pot
 scf_out_elf
 scf_out_ldos
