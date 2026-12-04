@@ -139,8 +139,25 @@ int DFPT_Stern::solve(
         const double rnew2 = real_vdot(r, r);
         if (std::sqrt(rnew2) / bnorm < conv_thr)
         {
-            rnorm2 = rnew2;
-            break;
+            // Certify the projected solution before accepting a recursive
+            // residual. If roundoff leaves the true residual above the
+            // requested threshold, replace it and restart the direction
+            // within the existing iteration budget.
+            apply_pv(occ_kq, dpsi, tmp);
+            aop.apply(tmp.data(), ap.data());
+            apply_pv(occ_kq, ap, pap);
+            for (int i = 0; i < n; ++i)
+            {
+                r[i] = pb[i] - pap[i];
+            }
+            rnorm2 = real_vdot(r, r);
+            if (std::sqrt(rnorm2) / bnorm < conv_thr)
+            {
+                break;
+            }
+            dpsi.swap(tmp);
+            p = r;
+            continue;
         }
         const double beta = rnew2 / rnorm2;
         for (int i = 0; i < n; ++i)
@@ -153,7 +170,13 @@ int DFPT_Stern::solve(
     // final hygiene: remove any occupied-subspace leakage of the solution
     apply_pv(occ_kq, dpsi, tmp);
     dpsi.swap(tmp);
-    residual = std::sqrt(rnorm2) / bnorm;
+    aop.apply(dpsi.data(), ap.data());
+    apply_pv(occ_kq, ap, pap);
+    for (int i = 0; i < n; ++i)
+    {
+        r[i] = pb[i] - pap[i];
+    }
+    residual = std::sqrt(real_vdot(r, r)) / bnorm;
     ModuleBase::timer::end("DFPT_Stern", "solve");
     return used;
 }
