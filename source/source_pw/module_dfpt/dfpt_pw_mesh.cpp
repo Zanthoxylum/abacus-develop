@@ -190,6 +190,12 @@ void DFPT_PW::Impl::run_non_gamma(int q_idx)
     response_rho.fft_bundle.initfftmode(0);
     response_rho.setuptransform();
     response_rho.collect_local_pw();
+    // save the GS physical core-charge support before the switch: the NLCC
+    // core terms keep this cutoff on the complete grid while the valence
+    // response and XC operators use the full representation
+    core_ggecut_ = original_rho->ggecut;
+    data_.set_core_ggecut(core_ggecut_);
+    rho_.set_core_ggecut(core_ggecut_);
     pw_rho_ = &response_rho;
     if (full_kmesh_fractional_.empty())
     {

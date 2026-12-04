@@ -311,6 +311,23 @@ void DFPT_Rho::compute_drhoc_g(
         return;
     }
     module_charge::set_drho_core(ucell, iat, dir, q_cart, *pw_rho_, drhoc_g);
+    // the physical core-charge support filter: the core response keeps the
+    // GS rho-basis ball |gcar+q|^2 <= ggecut on the switched complete FFT
+    // grid, while the valence response uses the full representation (the
+    // complete-grid Nyquist tail breaks the core-field covariance without
+    // this filter)
+    if (core_ggecut_ > 0.0 && !drhoc_g.empty())
+    {
+        const int npw = static_cast<int>(drhoc_g.size());
+        for (int ig = 0; ig < npw; ++ig)
+        {
+            const ModuleBase::Vector3<double> w = pw_rho_->gcar[ig] + q_cart;
+            if (w * w > core_ggecut_)
+            {
+                drhoc_g[ig] = std::complex<double>(0.0, 0.0);
+            }
+        }
+    }
     ModuleBase::timer::end("DFPT_Rho", "compute_drhoc_g");
 }
 

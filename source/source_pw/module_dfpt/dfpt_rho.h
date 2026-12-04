@@ -170,6 +170,9 @@ class DFPT_Rho
     /// indexed by q only, while every (atom, direction) needs its own
     /// self-consistent cycle).
     void reset_mixing(int q_idx);
+    /// Inject the GS physical core-charge support for the finite-q mesh
+    /// switch; negative leaves the filter inactive (the Gamma path)
+    void set_core_ggecut(double ggecut) { core_ggecut_ = ggecut; }
 
     /// C6: q-shifted first-order Hartree potential in reciprocal space,
     ///   dV_H(G) = 4 pi e^2 / |G+q|^2 * drho_g,
@@ -208,6 +211,9 @@ class DFPT_Rho
     int nspin_ = 1;
     int nrxx_ = 0;
     ModulePW::PW_Basis *pw_rho_ = nullptr;
+    /// the GS physical core-charge support saved before the mesh switch;
+    /// see the impl comment on the filter in compute_drhoc_g
+    double core_ggecut_ = -1.0;
     ModulePW::PW_Basis_K *pw_wfc_ = nullptr;
     ///< reciprocal lattice matrix in 1/lat0 (UnitCell::G convention)
     ModuleBase::Matrix3 recip_matrix_;

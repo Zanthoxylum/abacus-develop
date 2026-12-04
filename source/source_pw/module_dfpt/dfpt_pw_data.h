@@ -79,6 +79,10 @@ class DFPT_PW_Data
     /// q-shifted first-order core-density amplitude (G space, npw);
     /// zero-size means no nlcc atoms / not yet computed
     void set_drhoc_g(int q_idx, const std::vector<std::complex<double>> &rho_c);
+    /// Set the GS physical core-charge support for the finite-q mesh switch
+    void set_core_ggecut(double ggecut) { core_ggecut_ = ggecut; }
+    /// Get the GS physical core-charge support (negative = not set)
+    double get_core_ggecut() const { return core_ggecut_; }
     std::vector<std::complex<double>> get_drhoc_g(int q_idx) const;
     std::vector<std::complex<double>> get_drho_g(int q_idx, int spin) const;
 
@@ -238,6 +242,10 @@ class DFPT_PW_Data
     int nrxx_ = 0;
     int nspin_ = 1;
     int nat_ = 0;
+
+    /// GS physical core-charge support |G|^2 (ggecut, lat0^2 units) for the
+    /// finite-q mesh switch; negative leaves the NLCC filters inactive
+    double core_ggecut_ = -1.0;
 
     /// first-order wavefunction response, indexed [q][k][band]; each entry is
     /// the dpsi on the k+q basis for that band (a vector of complex coefficients).

@@ -136,6 +136,16 @@ class DFPT_PW::Impl
     std::vector<ModeOpImage> orbit_ops_;
     std::vector<int> orbit_ixyz2ipw_;
     bool orbit_ready_ = false;
+
+    /// The GS rho-basis spherical support |G|^2 (ggecut, lat0^2 units) saved
+    /// before the finite-q response switches to the complete FFT grid.
+    /// The NLCC core response and its second-order diagonal term keep this
+    /// physical cutoff on the switched grid: |gcar+q|^2 for the first order,
+    /// |gcar|^2 for the second order. The valence response and the XC
+    /// operators stay on the full representation. Negative means "not set"
+    /// (the Gamma path never switches and needs no filter: the basis is
+    /// already the ball).
+    double core_ggecut_ = -1.0;
     void run_q0_post(int q_idx);
 
     /// Project the q=0 response tensors (epsilon_inf, Born charges) onto

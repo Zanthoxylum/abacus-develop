@@ -357,6 +357,10 @@ void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
         ModuleBase::timer::end("DFPT_Phon", "accum_nlcc_diag");
         return;
     }
+    // the GS physical core-charge support: the switched basis carries the
+    // same 4*ecutwfc sphere as the GS rho basis, so pw_rho_->ggecut is the
+    // correct cutoff on the complete FFT grid as well
+    const double core_ggecut = pw_rho_->ggecut;
     // QE dynmatcc ground truth, evaluated as a real-space integral:
     //   D_ij += Int dr d2rho_c/(d tau_i d tau_j) (r) * v_xc^0(r)
     // with the second-order shifted-core amplitude
@@ -384,6 +388,13 @@ void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
                 const double g2 = gv * gv;
                 // the G = 0 shell contributes nothing (G_i G_j factor)
                 if (g2 < 1.0e-12)
+                {
+                    continue;
+                }
+                // the physical core-charge support filter: the second-order
+                // core term keeps the GS rho-basis ball on the switched
+                // complete FFT grid
+                if (core_ggecut > 0.0 && g2 > core_ggecut)
                 {
                     continue;
                 }
