@@ -180,19 +180,9 @@ void DFPTResponseTest::set_complete_results()
     set_q_complete(1);
 }
 
-void DFPTResponseTest::prepare_q_star()
-{
-    ModuleSymmetry::Symmetry::symm_flag = 0;
-    cell_.atoms[0].taud.resize(1);
-    driver_.set_qfile("");
-    driver_.set_qmesh(3, 1, 1);
-    impl().full_kmesh_fractional_ = {{0, 0, 0}};
-    impl().setup_q_list(cell_);
-}
-
 TEST_F(DFPTResponseTest, ReconstructedMemberRequiresVerifiedSourceAndCompleteOutput)
 {
-    prepare_q_star();
+    prepare_q_mesh(0);
     ASSERT_EQ(driver_.get_nq(), 3);
     const DFPT_PW::ResponseResult result = driver_.run_report();
     ASSERT_TRUE(result.ok) << result.message;
