@@ -26,11 +26,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_q0_pre(int q_idx)
     }
     if (wired())
     {
-        const ResponseResult projector = build_occ_kq(q_idx);
-        if (!projector.ok)
-        {
-            return projector;
-        }
+        build_gamma_projectors(q_idx);
     }
     if (q_idx != 0 || !data_.get_compute_q0() || !wired())
     {
@@ -383,10 +379,10 @@ void DFPT_PW::Impl::run_assemble(int q_idx, const QResponsePlan *plan)
     phon_.audit_asr("loto", q_idx, data_);
 }
 
-DFPT_PW::ResponseResult DFPT_PW::Impl::run_q(int q_idx, const QResponsePlan *plan)
+DFPT_PW::ResponseResult DFPT_PW::Impl::run_prepared_q(int q_idx, const QResponsePlan *plan)
 {
-    // A finite-q plan supplies both legs, including the occupied projector.
-    ResponseResult result = plan == nullptr ? run_q0_pre(q_idx) : ResponseResult::success();
+    // A plan selects the joint solver. Explicit lists also arrive with both legs ready.
+    ResponseResult result = ResponseResult::success();
     const int nirr = data_.get_nirr(q_idx);
     for (int irrep = 0; result.ok && irrep < nirr; ++irrep)
     {
@@ -416,8 +412,19 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
     for (int q_idx = 0; q_idx < nq; ++q_idx)
     {
         const ModuleBase::Vector3<double> q = pimpl_->data_.get_qvec(q_idx);
-        const bool rebuild = pimpl_->wired() && q.norm2() >= 1e-20 && ModuleSymmetry::Symmetry::symm_flag != -1;
-        const ResponseResult result = rebuild ? pimpl_->run_non_gamma(q_idx) : pimpl_->run_q(q_idx, nullptr);
+        ResponseResult result = ResponseResult::success();
+        if (pimpl_->wired() && q.norm2() >= 1e-20)
+        {
+            result = pimpl_->run_non_gamma(q_idx);
+        }
+        else
+        {
+            result = pimpl_->run_q0_pre(q_idx);
+            if (result.ok)
+            {
+                result = pimpl_->run_prepared_q(q_idx, nullptr);
+            }
+        }
         if (!result.ok)
         {
             pimpl_->data_.discard_responses();

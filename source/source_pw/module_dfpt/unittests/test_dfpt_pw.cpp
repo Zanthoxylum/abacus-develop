@@ -107,7 +107,7 @@ void DFPTResponseTest::SetUp()
     ASSERT_EQ(rmdir(scratch_.c_str()), 0);
     qfile_.clear();
     scratch_.clear();
-    ASSERT_TRUE(impl().build_occ_kq(0).ok);
+    impl().build_gamma_projectors(0);
 }
 
 void DFPTResponseTest::TearDown()
