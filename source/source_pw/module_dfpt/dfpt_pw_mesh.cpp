@@ -1,4 +1,4 @@
-// Per-q response states are rebuilt on the chosen unitary little-group
+// Per-q response states are rebuilt on the chosen little-group
 // representatives, the full mesh or the supplied weighted k list.
 #include "dfpt_pw_impl.h"
 
@@ -63,7 +63,8 @@ QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
         const int index = ucell_->iat2ia[atom];
         geometry.positions.push_back(ucell_->atoms[type].taud[index]);
     }
-    const int nops = ModuleSymmetry::Symmetry::symm_flag == 1 ? ucell_->symm.nrotk : 0;
+    const int symmetry_mode = ModuleSymmetry::Symmetry::symm_flag;
+    const int nops = symmetry_mode == 1 ? ucell_->symm.nrotk : 0;
     std::vector<std::vector<int>> images(nops, std::vector<int>(ucell_->nat));
     for (int op = 0; op < nops; ++op)
     {
@@ -74,6 +75,19 @@ QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
     }
     geometry.space_group =
         build_mode_images(ucell_->latvec, ucell_->symm.gmatrix, ucell_->symm.gtrans, images, nops, ucell_->nat);
+    if (symmetry_mode == 0)
+    {
+        // Only the identity and its time-reversed partner are candidates.
+        ModeOpImage identity;
+        identity.kg = ModuleBase::Matrix3();
+        identity.rot_cart = ModuleBase::Matrix3();
+        identity.image_atom.resize(ucell_->nat);
+        for (int atom = 0; atom < ucell_->nat; ++atom)
+        {
+            identity.image_atom[atom] = atom;
+        }
+        geometry.space_group.assign(1, identity);
+    }
     for (int ig = 0; ig < pw_rho_->npw; ++ig)
     {
         const int isz = pw_rho_->ig2isz[ig];
@@ -87,10 +101,11 @@ QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
         const int z = iz > pw_rho_->nz / 2 ? iz - pw_rho_->nz : iz;
         geometry.rho_millers.push_back(ModuleBase::Vector3<int>(x, y, z));
     }
-    QResponsePlan plan = make_q_response_plan(geometry);
-    if (ModuleSymmetry::Symmetry::symm_flag != 1)
+    const bool include_time_reversal = symmetry_mode == 0 || symmetry_mode == 1;
+    QResponsePlan plan = make_q_response_plan(geometry, include_time_reversal);
+    if (!include_time_reversal)
     {
-        plan.fallback_reason = "spatial response symmetry disabled; full response mesh";
+        plan.fallback_reason = "response symmetry disabled; full response mesh";
     }
     return plan;
 }
@@ -265,8 +280,15 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_non_gamma(int q_idx)
         init_uniform_basis(plan, response_basis);
         basis = &response_basis;
         active_plan = &plan;
+        int unitary = 0;
+        int antiunitary = 0;
+        for (const QModeOp &op : plan.ops)
+        {
+            unitary += !op.conjugate;
+            antiunitary += op.conjugate;
+        }
         std::cout << " DFPT response q #" << q_idx << ": " << basis->nks << "/" << plan.full_mesh_size << " k pairs, "
-                  << plan.ops.size() << " unitary operations" << std::endl;
+                  << unitary << " unitary operations, " << antiunitary << " antiunitary operations" << std::endl;
         if (!plan.fallback_reason.empty())
         {
             std::cout << " DFPT full response mesh: " << plan.fallback_reason << std::endl;

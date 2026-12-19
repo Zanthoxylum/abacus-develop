@@ -64,4 +64,33 @@ TEST_F(DFPTResponseTest, FiniteQRejectsOuterBudgetExhaustion)
     EXPECT_TRUE(data().get_vsc_r(0, 0).empty());
 }
 
+void DFPTResponseTest::prepare_time_reversal_mesh(double q)
+{
+    ModuleSymmetry::Symmetry::symm_flag = 0;
+    cell_.atoms[0].taud.resize(1);
+    impl().qlist_.kvec_d[1] = ModuleBase::Vector3<double>(q, 0, 0);
+    impl().full_kmesh_fractional_ = {{0, 0, 0}, {1.0 / 3.0, 0, 0}, {2.0 / 3.0, 0, 0}};
+}
+
+TEST_F(DFPTResponseTest, TimeReversalSolvesOnlyTwoPairsAtTheBoundary)
+{
+    prepare_time_reversal_mesh(0.5);
+    const DFPT_PW::ResponseResult result = run_finite_q();
+    ASSERT_TRUE(result.ok) << result.message;
+    for (int dir = 0; dir < 3; ++dir)
+    {
+        EXPECT_EQ(data().get_dpsi_disp(0, dir).size(), 2u);
+    }
+}
+
+TEST_F(DFPTResponseTest, TimeReversalKeepsAllPairsAtGenericQ)
+{
+    prepare_time_reversal_mesh(0.125);
+    const DFPT_PW::ResponseResult result = run_finite_q();
+    ASSERT_TRUE(result.ok) << result.message;
+    for (int dir = 0; dir < 3; ++dir)
+    {
+        EXPECT_EQ(data().get_dpsi_disp(0, dir).size(), 3u);
+    }
+}
 } // namespace ModuleDFPT

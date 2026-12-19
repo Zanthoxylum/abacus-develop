@@ -1,0 +1,4 @@
+C1 SiC at q=(1/2,0,0) with time reversal on a 3x1x1 mesh.
+The reference uses all three k pairs with symmetry -1. The reduced
+response retains Gamma and one of the two time-reversed partners.
+The coarse grid and signed frequencies are for regression only.

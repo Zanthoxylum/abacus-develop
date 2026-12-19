@@ -45,6 +45,7 @@ class DFPTResponseTest : public ::testing::Test
     DFPT_PW::Impl &impl();
     DFPT_PW_Data &data();
     void prepare_joint_response();
+    void prepare_time_reversal_mesh(double q);
     DFPT_PW::ResponseResult run_finite_q();
     DFPT_PW::ResponseResult run_displacement_pass();
     DFPT_PW::ResponseResult run_field_orbit();
