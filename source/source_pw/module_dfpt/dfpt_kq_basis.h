@@ -3,6 +3,7 @@
 
 #include "source_base/vector3.h"
 
+#include <complex>
 #include <vector>
 
 namespace ModulePW
@@ -14,28 +15,24 @@ class PW_Basis_K;
 namespace ModuleDFPT
 {
 
+/// Reject a bad local FFT input on every rank before any rank enters the transform.
+void require_fft_input(const ModulePW::PW_Basis &grid, bool valid, const char *message);
+
+/// All ranks must enter the same k and band loops, even with an empty real-space slab.
+void require_fft_batch(
+    const ModulePW::PW_Basis_K &wfc,
+    int bands,
+    bool valid,
+    const char *message);
+
 /**
- * @brief Plane-wave basis at the perturbation wavevector k+q.
+ * @brief Local plane waves of a first-order response at k+q.
  *
- * C0: for every (ik, q) pair the first-order response (the Sternheimer
- * solution dpsi) lives in the k+q plane-wave basis. Rather than building a
- * full PW_Basis_K (new FFT grids, MP redistribution) per q, this helper
- * enumerates the k+q ball directly on the shared ground-state FFT grid:
- * every integer G with |G + (k+q)|^2 <= gk_ecut is kept, carried by the
- * single FFT cell that the half-space wrap assigns to it. The scan is
- * exact (cell-to-G is bijective), so the ball layout of neither
- * ground-state grid can silently drop members; a member whose cell lacks
- * a charge-grid G quits with an explicit diagnostic instead (the veff
- * convolution would otherwise zero its coefficient).
- *
- * Preconditions:
- * - The ground-state k-basis must be complex (gamma_only=false): DFPT
- *   couples k and k+q symmetrically and the q-perturbation breaks the
- *   gamma-only half-space reduction.
- * - Both bases must share the same FFT grid dimensions (the k+q G vectors
- *   are exchanged between them through the shared FFT cell position).
- * - ecutrho >= 4 ecutwfc: the charge ball (radius 2*sqrt(gk_ecut)) then
- *   carries every k+q ball member for q inside the first Brillouin zone.
+ * At Gamma the response uses the exact ground-state order and the k-indexed
+ * wavefunction FFT. Charge and wavefunction sticks may have different owners.
+ * At finite q the shifted sphere is enumerated on the shared grid and its
+ * coefficients are mapped through charge FFT cells on a single rank.
+ * Both complex bases must have identical real-space slabs.
  */
 class DFPT_KQ_Basis
 {
@@ -58,6 +55,10 @@ class DFPT_KQ_Basis
 
     void clear();
 
+    /// Transform the periodic part between the local k+q list and the shared real-space slab.
+    void recip2real(const std::complex<double> *coefficients, std::complex<double> *values) const;
+    void real2recip(const std::complex<double> *values, std::complex<double> *coefficients, bool add) const;
+
     bool is_valid() const { return pw_wfc_ != nullptr; }
     ///< number of k+q plane waves on this processor
     int get_npwk() const { return npwk_; }
@@ -76,12 +77,15 @@ class DFPT_KQ_Basis
     const std::vector<ModuleBase::Vector3<double>> &get_gcar_all() const { return gcar_; }
 
   private:
-    const ModulePW::PW_Basis_K *pw_wfc_ = nullptr;  ///< ground-state k-basis
-    ModuleBase::Vector3<double> kplusq_c_;          ///< k+q in Cartesian coordinates
-    int npwk_ = 0;                                  ///< number of k+q plane waves
-    std::vector<int> ig_rho_;                       ///< k+q index -> charge-grid G index
-    std::vector<double> gk2_;                       ///< |G + (k+q)|^2
-    std::vector<ModuleBase::Vector3<double>> gcar_; ///< G in Cartesian coordinates
+    const ModulePW::PW_Basis_K *pw_wfc_ = nullptr; ///< ground-state k-basis
+    const ModulePW::PW_Basis *pw_rho_ = nullptr;
+    int wfc_k_ = -1; ///< nonnegative only when the response uses the ground-state order
+    mutable std::vector<std::complex<double>> rho_work_; ///< single-rank shifted sphere only
+    ModuleBase::Vector3<double> kplusq_c_;               ///< k+q in Cartesian coordinates
+    int npwk_ = 0;                                       ///< number of k+q plane waves
+    std::vector<int> ig_rho_;                            ///< k+q index -> charge-grid G index
+    std::vector<double> gk2_;                            ///< |G + (k+q)|^2
+    std::vector<ModuleBase::Vector3<double>> gcar_;      ///< G in Cartesian coordinates
 };
 
 } // namespace ModuleDFPT

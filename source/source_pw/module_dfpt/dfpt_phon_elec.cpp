@@ -115,35 +115,18 @@ std::complex<double> cross_sum(
     return cross;
 }
 
-/// scatter the band-ib q-carrier chi from the k+q_eff G-shell onto the rho
-/// grid and transform to real space; a carrier of the wrong shape (chi not
-/// stored for this k/band) leaves x_r zero, matching apply_d2vnl
-void scatter_chi_to_r(
-    const ModulePW::PW_Basis &pw_rho,
+/// The mixed (+q,-q) carrier always has ground-state k ordering.
+void transform_chi_to_r(
+    const ModulePW::PW_Basis_K &wfc,
+    int ik,
     const std::vector<std::vector<std::complex<double>>> &chi,
     int nbands,
     int ib,
-    int npwk_kq,
-    const DFPT_KQ_Basis &kq,
     std::vector<std::complex<double>> &x_r)
 {
-    std::vector<std::complex<double>> x_recip(pw_rho.npw, std::complex<double>(0.0, 0.0));
-    if (static_cast<int>(chi.size()) == nbands && static_cast<int>(chi[ib].size()) == npwk_kq)
-    {
-        for (int igl = 0; igl < npwk_kq; ++igl)
-        {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                x_recip[ig_rho] = chi[ib][igl];
-            }
-        }
-        pw_rho.recip2real(x_recip.data(), x_r.data());
-    }
-    else
-    {
-        std::fill(x_r.begin(), x_r.end(), std::complex<double>(0.0, 0.0));
-    }
+    const bool valid = static_cast<int>(chi.size()) == nbands && static_cast<int>(chi[ib].size()) == wfc.npwk[ik];
+    require_fft_input(wfc, valid, "Second-order carrier does not match the ground-state k basis.");
+    wfc.recip2real(chi[ib].data(), x_r.data(), ik);
 }
 
 } // namespace
@@ -444,25 +427,17 @@ void DFPT_Phon::accum_d2_same_atom(
     }
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
-    // QE ground truth (dynmat_us.f90 + phq_init.f90): the mixed
-    // (+q, -q) second-order potential of the local part is
-    // -Omega tpiba^2 G_a G_b vloc(|G|) Re[rho(G) e^{-iG tau_s}]
-    // (integer G, no q), and the KB nonlocal part is the same-atom
-    // block deff[gammap*becp1 + becp1*gammap + alphap_a*alphap_b +
-    // alphap_b*alphap_a] with becp1/alphap/gammap all built from
-    // vkb_k and (k+G) factors (integer G, no q). The (+q,-q)
-    // dressings collapse to an integer-G carrier for every q, so
-    // this term is q-independent and must never be gated on 2q
-    // commensurability (the old gate silently dropped it for
-    // 2q not reciprocal, e.g. q=(0.25,0,0), and produced
-    // imaginary phonon branches).
+    // The two displacements carry opposite momenta, so even at finite
+    // external q the same-atom term couples states at the same k.
+    const ModulePW::PW_Basis_K &wfc = *pert_->get_pw_wfc();
+    const bool valid = nk == wfc.nks && psi.get_nbasis() >= wfc.npwk_max && wg.nr >= nk && wg.nc >= nbands &&
+                       pw_rho_ == pert_->get_pw_rho();
+    require_fft_batch(wfc, nbands, valid, "Incompatible same-atom wavefunctions, weights or charge grid.");
     const ModuleBase::Vector3<double> q_eff_cart(0.0, 0.0, 0.0);
     std::vector<std::complex<double>> dv2_r;
     pert_->d2vloc_r(atom_idx, idir, dir, dv2_r);
-    if (static_cast<int>(dv2_r.size()) != pw_rho_->nrxx)
-    {
-        dv2_r.assign(pw_rho_->nrxx, std::complex<double>(0.0, 0.0));
-    }
+    const bool slab_ok = static_cast<int>(dv2_r.size()) == pw_rho_->nrxx;
+    require_fft_input(wfc, slab_ok, "Second-order local potential does not match the FFT slab.");
     std::vector<std::vector<std::complex<double>>> chi;
     std::complex<double> d2sum(0.0, 0.0);
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
@@ -470,18 +445,15 @@ void DFPT_Phon::accum_d2_same_atom(
     for (int ik = 0; ik < nk; ++ik)
     {
         pert_->apply_d2vnl(atom_idx, idir, dir, q_eff_cart, psi, ik, chi);
-        // k+q_eff scatter map for this k (must match apply_d2vnl)
-        DFPT_KQ_Basis kq;
-        kq.init(pert_->get_pw_wfc(), pert_->get_pw_rho(), q_eff_cart, ik);
-        const int npwk_kq = kq.get_npwk();
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
             {
                 continue;
             }
-            pert_->get_pw_wfc()->recip2real(&psi(ik, ib, 0), u_r.data(), ik);
-            scatter_chi_to_r(*pw_rho_, chi, nbands, ib, npwk_kq, kq, x_r);
+            transform_chi_to_r(wfc, ik, chi, nbands, ib, x_r);
+            const std::complex<double> *wave = &psi(ik, ib, 0);
+            wfc.recip2real(wave, u_r.data(), ik);
             std::complex<double> expect(0.0, 0.0);
             for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
             {

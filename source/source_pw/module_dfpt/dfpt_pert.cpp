@@ -240,11 +240,6 @@ void DFPT_Pert::real_space_dv(
     ModuleBase::TITLE("DFPT_Pert", "real_space_dv");
     ModuleBase::timer::start("DFPT_Pert", "real_space_dv");
     const std::vector<std::complex<double>> dv_rc = data.get_dv_rc(q_idx, 0);
-    if (dv_rc.empty() || dv_rc.size() != static_cast<size_t>(pw_rho_->nrxx))
-    {
-        ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
-        return;
-    }
     apply_vr_core(k_idx, dv_rc, psi, kq, dv_psi);
     ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
 }
@@ -260,7 +255,7 @@ void DFPT_Pert::apply_vr(
     ModuleBase::TITLE("DFPT_Pert", "apply_vr");
     ModuleBase::timer::start("DFPT_Pert", "apply_vr");
     (void)q_idx;
-    if (pw_rho_ == nullptr || pw_wfc_ == nullptr || v_rc.size() != static_cast<size_t>(pw_rho_->nrxx))
+    if (pw_rho_ == nullptr || pw_wfc_ == nullptr)
     {
         dv_psi.clear();
         ModuleBase::timer::end("DFPT_Pert", "apply_vr");
@@ -283,28 +278,20 @@ void DFPT_Pert::apply_vr_core(
     ModuleBase::timer::start("DFPT_Pert", "apply_vr_core");
     const int nbands = psi.get_nbands();
     const int npwk_kq = kq.get_npwk();
-    std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw);
-    dv_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq, std::complex<double>(0.0, 0.0)));
+    const bool valid = static_cast<int>(v_rc.size()) == pw_rho_->nrxx && k_idx < psi.get_nk() &&
+                       psi.get_nbasis() >= pw_wfc_->npwk[k_idx];
+    require_fft_batch(*pw_wfc_, nbands, valid, "Incompatible perturbing potential or wavefunction shape.");
+    std::vector<std::complex<double>> product(pw_rho_->nrxx);
+    dv_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq));
     for (int iband = 0; iband < nbands; ++iband)
     {
-        pw_wfc_->recip2real(&psi(k_idx, iband, 0), u_r.data(), k_idx);
+        const std::complex<double> *wave = &psi(k_idx, iband, 0);
+        pw_wfc_->recip2real(wave, product.data(), k_idx);
         for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
         {
-            d_r[ir] = u_r[ir] * v_rc[ir];
+            product[ir] *= v_rc[ir];
         }
-        pw_rho_->real2recip(d_r.data(), d_recip.data());
-        std::vector<std::complex<double>> dpsi(npwk_kq, std::complex<double>(0.0, 0.0));
-        for (int igl = 0; igl < npwk_kq; ++igl)
-        {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                dpsi[igl] = d_recip[ig_rho];
-            }
-        }
-        dv_psi[iband] = dpsi;
+        kq.real2recip(product.data(), dv_psi[iband].data(), false);
     }
     ModuleBase::timer::end("DFPT_Pert", "apply_vr_core");
 }

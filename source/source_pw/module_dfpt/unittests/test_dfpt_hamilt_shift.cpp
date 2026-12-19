@@ -164,6 +164,59 @@ void check_transforms(
     double value = op.debug_v_wfc(wave);
     pool.sum(&value, 1);
     EXPECT_NEAR(value, expected, tolerance);
+    if (constant == Complex())
+    {
+        // Only one rank owns the input harmonic. Its coupling to G=0
+        // must reach the owner of the constant mode through apply as well.
+        op.apply(wave.data(), wave_out.data());
+        for (size_t i = 0; i < wave_g.size(); ++i)
+        {
+            if (wave_g[i] == gamma)
+            {
+                const Complex error = wave_out[i] - std::conj(coupling) * harmonic;
+                EXPECT_LE(std::abs(error), tolerance);
+            }
+        }
+    }
+}
+
+// A dense wave truncated to the k sphere. The off-diagonal convolution
+// samples G +/- mode even when another rank owns those coefficients.
+Complex amplitude(const Vector &g, const Vector &k)
+{
+    const Vector gk = g + k;
+    if (gk.norm2() > wave_cutoff)
+    {
+        return Complex();
+    }
+    const double arg = g.x + 1.7 * g.y + 2.3 * g.z;
+    const double twice = 2.0 * arg;
+    const double real = 0.12 * std::sin(arg);
+    const double imag = 0.17 * std::cos(twice);
+    return Complex(real, imag);
+}
+
+void check_apply(ModuleDFPT::DFPT_HamiltShift &op, const Vector &k)
+{
+    const double shift = 0.37;
+    const Complex coupling(0.3, -0.2);
+    const int n = op.dimension();
+    Field input(n);
+    Field expected(n);
+    Field actual(n);
+    for (int i = 0; i < n; ++i)
+    {
+        const Vector g = op.basis().get_gcar(i);
+        const Vector gk = g + k;
+        const Vector minus = g - mode;
+        const Vector plus = g + mode;
+        input[i] = amplitude(g, k);
+        expected[i] = (gk.norm2() - shift + 0.7) * input[i] + coupling * amplitude(minus, k) +
+                      std::conj(coupling) * amplitude(plus, k);
+    }
+    op.set_shift(shift);
+    op.apply(input.data(), actual.data());
+    check_field(actual, expected);
 }
 
 bool failed_in_pool(const Domain &pool)
@@ -294,6 +347,7 @@ void check_layout(int nz, int nk, int block_z)
         {
             return;
         }
+        check_apply(op, kpoints[ik]);
         const Complex zero(0, 0);
         check_transforms(pool, rho, wfc, op, ik, density_g, phase, zero);
         const Complex offset(0.75, -0.5);
@@ -330,7 +384,7 @@ TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
     empty.nat = 0;
     empty.ntype = 0;
     empty.tpiba2 = 1.0;
-    const std::vector<double> potential(rho.nrxx);
+    const std::vector<double> potential(rho.nrxx, 0.7);
     ModuleDFPT::DFPT_HamiltShift op(empty, &rho, &wfc, potential, nullptr);
     const Vector fractional(0, 0, 1e-8);
     const Vector q = fractional * rho.G;
@@ -339,10 +393,17 @@ TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
     const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
     ASSERT_GT(op.dimension(), 0);
     EXPECT_EQ(basis.get_kplusq(), center);
+    const Complex value(0.5, -0.25);
+    const int n = op.dimension();
+    const Field input(n, value);
+    Field actual(n);
+    op.apply(input.data(), actual.data());
     for (int i = 0; i < op.dimension(); ++i)
     {
         const Vector shifted = basis.get_gcar(i) + center;
         EXPECT_DOUBLE_EQ(basis.get_gk2(i), shifted.norm2());
+        const Complex error = actual[i] - (shifted.norm2() + 0.7) * value;
+        EXPECT_LE(std::abs(error), tolerance);
     }
 }
 

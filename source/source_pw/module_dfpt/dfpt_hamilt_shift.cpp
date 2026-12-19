@@ -67,12 +67,8 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
     ik_cache_ = k_idx;
     const int npw = kq_.get_npwk();
 
-    // k+q G index -> charge-grid G index (both bases share the FFT cell)
-    kq2rho_.assign(npw, -1);
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        kq2rho_[igl] = kq_.get_ig_rho(igl);
-    }
+    const bool valid = static_cast<int>(veff_r_.size()) == nrxx_;
+    require_fft_input(*pw_wfc_, valid, "Local effective potential does not match the FFT slab.");
 
     // cache the beta projectors of every atom on the k+q list
     std::vector<ModuleBase::Vector3<double>> gk(npw);
@@ -92,7 +88,6 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
         pert_->build_vkb(it, ia, gk, vkb_cache_[iat]);
     }
 
-    x_recip_.assign(pw_rho_->npw, std::complex<double>(0.0, 0.0));
     x_r_.assign(nrxx_, std::complex<double>(0.0, 0.0));
     ModuleBase::timer::end("DFPT_HamiltShift", "set_context");
 }
@@ -118,11 +113,8 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
     ModuleBase::TITLE("DFPT_HamiltShift", "apply");
     ModuleBase::timer::start("DFPT_HamiltShift", "apply");
     const int npw = kq_.get_npwk();
-    if (npw <= 0 || x == nullptr || y == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_HamiltShift", "apply");
-        return;
-    }
+    const bool valid = npw > 0 && x != nullptr && y != nullptr;
+    require_fft_input(*pw_wfc_, valid, "Missing shifted Hamiltonian input or output.");
     // kinetic part minus the eigenvalue shift
     for (int igl = 0; igl < npw; ++igl)
     {
@@ -130,27 +122,12 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
     }
     // local effective potential: phase-free FFT convolution on the shared
     // grid (the k+q Bloch phases cancel in the product, real_space_dv conv.)
-    std::fill(x_recip_.begin(), x_recip_.end(), std::complex<double>(0.0, 0.0));
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        if (kq2rho_[igl] >= 0)
-        {
-            x_recip_[kq2rho_[igl]] = x[igl];
-        }
-    }
-    pw_rho_->recip2real(x_recip_.data(), x_r_.data());
+    kq_.recip2real(x, x_r_.data());
     for (int ir = 0; ir < nrxx_; ++ir)
     {
         x_r_[ir] *= veff_r_[ir];
     }
-    pw_rho_->real2recip(x_r_.data(), x_recip_.data());
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        if (kq2rho_[igl] >= 0)
-        {
-            y[igl] += x_recip_[kq2rho_[igl]];
-        }
-    }
+    kq_.real2recip(x_r_.data(), y, true);
     // nonlocal part with the cached k+q projectors
     for (int iat = 0; iat < ucell_->nat; ++iat)
     {

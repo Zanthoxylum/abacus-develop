@@ -67,30 +67,12 @@ void DFPT_Rho::add_band_(
     const DFPT_KQ_Basis &kq,
     std::vector<std::complex<double>> &a_r)
 {
-    const int npw_kq = kq.get_npwk();
-    // k+q G index -> rho-grid ig (both bases share the FFT cell)
-    std::vector<int> kq2rho(npw_kq, -1);
-    for (int igl = 0; igl < npw_kq; ++igl)
-    {
-        kq2rho[igl] = kq.get_ig_rho(igl);
-    }
-    // periodic part u_nk(r) on the shared grid (phase-free FFT)
+    const bool valid = static_cast<int>(dpsi.size()) == kq.get_npwk();
+    require_fft_input(*pw_wfc_, valid, "Occupied response does not match the local k+q basis.");
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    pw_wfc_->recip2real(c_ptr, u_r.data(), ik);
-    // periodic part du_nk(r): scatter the k+q coefficients onto the
-    // rho grid and transform (same convention, so the product is
-    // consistent with the u transform)
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw, std::complex<double>(0.0, 0.0));
-    const int nd = std::min(npw_kq, static_cast<int>(dpsi.size()));
-    for (int igl = 0; igl < nd; ++igl)
-    {
-        if (kq2rho[igl] >= 0)
-        {
-            d_recip[kq2rho[igl]] = dpsi[igl];
-        }
-    }
     std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    pw_rho_->recip2real(d_recip.data(), d_r.data());
+    pw_wfc_->recip2real(c_ptr, u_r.data(), ik);
+    kq.recip2real(dpsi.data(), d_r.data());
     // same normalization as the GS density accumulation
     // (elecstate_pw.cpp rhoBandK: w1 = wg / omega), including the
     // spin factor 2: QE incdrhoscf uses wgt = 2 * weight / omega
@@ -189,6 +171,8 @@ void DFPT_Rho::compute_drho(
     }
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
+    const bool valid = nk == pw_wfc_->nks && psi.get_nbasis() >= pw_wfc_->npwk_max && wg.nr >= nk && wg.nc >= nbands;
+    require_fft_batch(*pw_wfc_, nbands, valid, "Incompatible density wavefunctions or weights.");
     const ModuleBase::Vector3<double> q_frac = data.get_qvec(q_idx);
     const ModuleBase::Vector3<double> q_cart = q_frac * recip_matrix_;
 

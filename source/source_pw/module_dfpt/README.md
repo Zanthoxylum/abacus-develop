@@ -23,6 +23,13 @@ for these points before conversion to Cartesian coordinates. All other points
 use a shifted basis, even in a cell where the Cartesian shift is very small.
 This criterion also applies to the first q point required by `dfpt_compute_q0`.
 
+At Gamma the local Hamiltonian, perturbation right-hand side and density
+response transform periodic wavefunctions with the ground-state FFT at
+each electronic k. The mixed (+q,-q) same-atom carrier also uses that FFT,
+including at finite external q. Charge fields keep their own FFT. The
+two bases share real-space slabs but can distribute G vectors differently.
+These operator tests do not enable multi-rank production calculations.
+
 Actual GS sampling facts are passed explicitly during initialization.
 For symmetry 0, compare the original and stored MP counts. For symmetry 1,
 inspect the appended TR k-star members. Complete omitted conjugate partners

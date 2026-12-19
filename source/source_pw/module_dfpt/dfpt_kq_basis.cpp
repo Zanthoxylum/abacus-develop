@@ -1,6 +1,7 @@
 #include "dfpt_kq_basis.h"
 
 #include "source_base/global_function.h"
+#include "source_base/parallel_cell.h"
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
@@ -12,6 +13,50 @@
 
 namespace ModuleDFPT
 {
+
+void require_fft_input(const ModulePW::PW_Basis &grid, bool valid, const char *message)
+{
+#ifdef __MPI
+    if (grid.pool_world != MPI_COMM_NULL)
+    {
+        ModuleBase::CommunicationDomain pool;
+        pool.initialize(grid.pool_world);
+        const int failed = !valid || grid.poolnproc != pool.size() || grid.poolrank != pool.rank();
+        const int failures = pool.size() > 1 ? pool.max(failed) : failed;
+        valid = failures == 0;
+    }
+#else
+    (void)grid;
+#endif
+    if (!valid)
+    {
+        ModuleBase::WARNING_QUIT("DFPT response FFT", message);
+    }
+}
+
+void require_fft_batch(
+    const ModulePW::PW_Basis_K &wfc,
+    int bands,
+    bool valid,
+    const char *message)
+{
+#ifdef __MPI
+    if (wfc.pool_world != MPI_COMM_NULL)
+    {
+        ModuleBase::CommunicationDomain pool;
+        pool.initialize(wfc.pool_world);
+        if (pool.size() > 1)
+        {
+            // Complete both reductions even if this rank already found a bad input.
+            const int nk = pool.max(wfc.nks);
+            const int nbands = pool.max(bands);
+            valid = valid && wfc.nks == nk && bands == nbands;
+        }
+    }
+#endif
+    const bool ready = valid && bands > 0;
+    require_fft_input(wfc, ready, message);
+}
 
 DFPT_KQ_Basis::DFPT_KQ_Basis() {}
 
@@ -25,35 +70,33 @@ void DFPT_KQ_Basis::init(
 {
     ModuleBase::TITLE("DFPT_KQ_Basis", "init");
     ModuleBase::timer::start("DFPT_KQ_Basis", "init");
-    pw_wfc_ = pw_wfc;
-    npwk_ = 0;
-    ig_rho_.clear();
-    gk2_.clear();
-    gcar_.clear();
-
-    if (pw_wfc_ == nullptr || pw_rho == nullptr)
+    clear();
+    if (pw_wfc == nullptr || pw_rho == nullptr)
     {
         ModuleBase::timer::end("DFPT_KQ_Basis", "init");
         return;
     }
 
-    // DFPT couples k and k+q symmetrically; the perturbation wavevector is
-    // generally incommensurate with the gamma-ladder, so the ground-state
-    // basis must be a full complex basis (see class documentation).
-    if (pw_wfc_->gamma_only)
-    {
-        ModuleBase::WARNING_QUIT(
-            "DFPT_KQ_Basis", "DFPT requires a complex (gamma_only=false) wavefunction basis for k+q. "
-                             "Please disable gamma_only for the wavefunction basis used by DFPT.");
-    }
-
-    // the two bases exchange G vectors through the shared FFT cell position
-    if (pw_wfc_->nx != pw_rho->nx || pw_wfc_->ny != pw_rho->ny || pw_wfc_->nz != pw_rho->nz)
-    {
-        ModuleBase::WARNING_QUIT(
-            "DFPT_KQ_Basis", "DFPT requires the wavefunction and charge FFT grids to share "
-                             "their dimensions.");
-    }
+    pw_wfc_ = pw_wfc;
+    pw_rho_ = pw_rho;
+    // Both real-space arrays are flattened in (x, y, local z) order.
+    const bool gamma = q_cart == ModuleBase::Vector3<double>();
+    const int real_points = pw_wfc->nx * pw_wfc->ny * pw_wfc->nplane;
+    bool compatible = !pw_wfc->gamma_only && !pw_rho->gamma_only && ik >= 0 && ik < pw_wfc->nks &&
+                      pw_wfc->nx == pw_rho->nx && pw_wfc->ny == pw_rho->ny && pw_wfc->nz == pw_rho->nz &&
+                      pw_wfc->nplane >= 0 && pw_wfc->startz_current >= 0 &&
+                      pw_wfc->startz_current + pw_wfc->nplane <= pw_wfc->nz && pw_wfc->poolnproc == pw_rho->poolnproc &&
+                      pw_wfc->poolrank == pw_rho->poolrank && pw_wfc->startz_current == pw_rho->startz_current &&
+                      pw_wfc->nplane == pw_rho->nplane && pw_wfc->nrxx == pw_rho->nrxx && pw_wfc->nrxx == real_points &&
+                      (gamma || pw_wfc->poolnproc == 1);
+#ifdef __MPI
+    compatible = compatible && pw_wfc->pool_world == pw_rho->pool_world &&
+                 (pw_wfc->poolnproc == 1 || pw_wfc->pool_world != MPI_COMM_NULL);
+#endif
+    require_fft_input(
+        *pw_wfc, compatible,
+        "Expected a valid k index, complex bases and matching FFT grids, pools and real-space slabs. "
+        "Only Gamma supports distributed response transforms.");
 
     const ModuleBase::Vector3<double> k_c = pw_wfc_->kvec_c[ik];
     kplusq_c_ = k_c + q_cart;
@@ -72,21 +115,11 @@ void DFPT_KQ_Basis::init(
         ig_of_cell[(ix * pw_rho->ny + iy) * pw_rho->nz + iz] = ig;
     }
 
-    // q = 0: the k+q ball IS the ground-state k ball of this k (same
-    // center, same cutoff), so it is enumerated in the ground-state stick
-    // layout order (the ig2isz traversal order -- the same order the
-    // historical first reservoir produced). The storage order is
-    // load-bearing for the q = 0 legs: the position/field response builds
-    // its right-hand side directly in this order (dfpt_pw_q0.cpp), and
-    // every consumer of this basis must stay in the same order. The exact
-    // scan below must preserve that contract for q != 0, whose ball no GS
-    // order can express.
-    // The data layer has already canonicalized Gamma in fractional coordinates.
-    // Even a small nonzero Cartesian shift must enter both gk2 and G+k+q.
-    if (q_cart == ModuleBase::Vector3<double>())
+    // Gamma is canonicalized before Cartesian conversion. Use the same
+    // ordering as the occupied states and the electric-field response.
+    if (gamma)
     {
-        // per-k ground-state order: the production arrays (npwk/gcar/gk2/
-        // igl2isz_k) are exactly what dfpt_pw_q0.cpp reads
+        wfc_k_ = ik;
         const int npwk_k = pw_wfc_->npwk[ik];
         for (int igl = 0; igl < npwk_k; ++igl)
         {
@@ -162,11 +195,45 @@ void DFPT_KQ_Basis::init(
     ModuleBase::timer::end("DFPT_KQ_Basis", "init");
 }
 
+void DFPT_KQ_Basis::recip2real(const std::complex<double> *coefficients, std::complex<double> *values) const
+{
+    if (wfc_k_ >= 0)
+    {
+        pw_wfc_->recip2real(coefficients, values, wfc_k_);
+        return;
+    }
+    rho_work_.assign(pw_rho_->npw, std::complex<double>());
+    for (int i = 0; i < npwk_; ++i)
+    {
+        rho_work_[ig_rho_[i]] = coefficients[i];
+    }
+    pw_rho_->recip2real(rho_work_.data(), values);
+}
+
+void DFPT_KQ_Basis::real2recip(const std::complex<double> *values, std::complex<double> *coefficients, bool add) const
+{
+    if (wfc_k_ >= 0)
+    {
+        pw_wfc_->real2recip(values, coefficients, wfc_k_, add);
+        return;
+    }
+    rho_work_.resize(pw_rho_->npw);
+    pw_rho_->real2recip(values, rho_work_.data());
+    for (int i = 0; i < npwk_; ++i)
+    {
+        const std::complex<double> value = rho_work_[ig_rho_[i]];
+        coefficients[i] = add ? coefficients[i] + value : value;
+    }
+}
+
 void DFPT_KQ_Basis::clear()
 {
     ModuleBase::TITLE("DFPT_KQ_Basis", "clear");
     ModuleBase::timer::start("DFPT_KQ_Basis", "clear");
     pw_wfc_ = nullptr;
+    pw_rho_ = nullptr;
+    wfc_k_ = -1;
+    rho_work_.clear();
     kplusq_c_ = ModuleBase::Vector3<double>();
     npwk_ = 0;
     ig_rho_.clear();
