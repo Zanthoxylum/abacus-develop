@@ -120,6 +120,56 @@ ModuleBase::ComplexMatrix gram_matrix(const Modes &modes)
     }
     return gram;
 }
+
+void expect_matrix_near(const ModuleBase::ComplexMatrix &actual, const ModuleBase::ComplexMatrix &expected)
+{
+    ASSERT_EQ(actual.nr, expected.nr);
+    ASSERT_EQ(actual.nc, expected.nc);
+    for (int row = 0; row < expected.nr; ++row)
+    {
+        for (int column = 0; column < expected.nc; ++column)
+        {
+            const double error = std::abs(actual(row, column) - expected(row, column));
+            EXPECT_LT(error, 2e-12) << "row " << row << ", column " << column;
+        }
+    }
+}
+
+void check_half_translation(bool include_time_reversal, size_t expected_count)
+{
+    ModuleDFPT::ModeOpImage identity;
+    identity.rot_cart = ModuleBase::Matrix3();
+    identity.kg = ModuleBase::Matrix3();
+    identity.image_atom = {0, 1};
+    ModuleDFPT::ModeOpImage half = identity;
+    half.gtrans_frac = ModuleBase::Vector3<double>(0.5, 0, 0);
+    half.image_atom = {1, 0};
+    const std::vector<ModuleDFPT::ModeOpImage> group = {identity, half};
+    const std::vector<ModuleBase::Vector3<double>> positions = {{0, 0, 0}, {0.5, 0, 0}};
+    const ModuleBase::Vector3<double> q(0.5, 0, 0);
+    const ModuleBase::Matrix3 lat;
+    const std::vector<ModuleBase::Vector3<int>> millers = harmonics(lat, q);
+    std::vector<ModuleDFPT::QModeOp> ops = ModuleDFPT::build_q_mode_images(group, positions, q, include_time_reversal);
+    ASSERT_EQ(ops.size(), expected_count);
+    const bool closed = ModuleDFPT::build_q_harmonic_maps(ops, q, millers);
+    ASSERT_TRUE(closed);
+    if (!include_time_reversal)
+    {
+        const std::complex<double> phase_error = ops[1].density_mode_phase[1] + 1.0;
+        EXPECT_NEAR(std::abs(phase_error), 0, 1e-12);
+    }
+    const Modes exact = gaussian_derivatives(lat, q, positions, millers);
+    Modes projected;
+    ModuleDFPT::project_q_drho_modes(exact, ops, projected);
+    expect_same(exact, projected);
+    Modes arbitrary = exact;
+    arbitrary[0][0] += std::complex<double>(1, 2);
+    Modes once;
+    Modes twice;
+    ModuleDFPT::project_q_drho_modes(arbitrary, ops, once);
+    ModuleDFPT::project_q_drho_modes(once, ops, twice);
+    expect_same(once, twice);
+}
 } // namespace
 
 TEST(DFPTQSymmetry, DiamondBoundaryGaussianOracleAndIdempotence)
@@ -148,37 +198,7 @@ TEST(DFPTQSymmetry, DiamondBoundaryGaussianOracleAndIdempotence)
     }
 }
 
-TEST(DFPTQSymmetry, HalfTranslationCombinesCarrierAndAtomCellPhases)
-{
-    ModuleDFPT::ModeOpImage identity;
-    identity.rot_cart = ModuleBase::Matrix3();
-    identity.kg = ModuleBase::Matrix3();
-    identity.image_atom = {0, 1};
-    ModuleDFPT::ModeOpImage half = identity;
-    half.gtrans_frac = ModuleBase::Vector3<double>(0.5, 0, 0);
-    half.image_atom = {1, 0};
-    const std::vector<ModuleDFPT::ModeOpImage> group = {identity, half};
-    const std::vector<ModuleBase::Vector3<double>> positions = {{0, 0, 0}, {0.5, 0, 0}};
-    const ModuleBase::Vector3<double> q(0.5, 0, 0);
-    const ModuleBase::Matrix3 lat;
-    const std::vector<ModuleBase::Vector3<int>> millers = harmonics(lat, q);
-    std::vector<ModuleDFPT::QModeOp> ops = ModuleDFPT::build_q_mode_images(group, positions, q, false);
-    ASSERT_EQ(ops.size(), 2u);
-    const bool closed = ModuleDFPT::build_q_harmonic_maps(ops, q, millers);
-    ASSERT_TRUE(closed);
-    EXPECT_NEAR(std::abs(ops[1].density_mode_phase[1] + 1.0), 0, 1e-12);
-    const Modes exact = gaussian_derivatives(lat, q, positions, millers);
-    Modes projected;
-    ModuleDFPT::project_q_drho_modes(exact, ops, projected);
-    expect_same(exact, projected);
-    Modes arbitrary = exact;
-    arbitrary[0][0] += std::complex<double>(1, 2);
-    Modes once;
-    Modes twice;
-    ModuleDFPT::project_q_drho_modes(arbitrary, ops, once);
-    ModuleDFPT::project_q_drho_modes(once, ops, twice);
-    expect_same(once, twice);
-}
+TEST(DFPTQSymmetry, HalfTranslationCombinesCarrierAndAtomCellPhases) { check_half_translation(false, 2u); }
 
 TEST(DFPTQSymmetry, HexagonalKUsesMillerRatherThanCartesianRotations)
 {
@@ -401,33 +421,47 @@ TEST(DFPTQAntiunitary, DiamondGaussianAndRealLinearProjection)
     }
 }
 
-TEST(DFPTQAntiunitary, HalfTranslationAndConjugationKeepTheSamePhysicalOracle)
+TEST(DFPTQAntiunitary, HalfTranslationAndConjugationKeepTheSamePhysicalOracle) { check_half_translation(true, 4u); }
+
+TEST(DFPTQStarRepresentation, DiamondSourceToTargetGaussianGramMatrix)
 {
-    ModuleDFPT::ModeOpImage identity;
-    identity.rot_cart = ModuleBase::Matrix3();
-    identity.kg = ModuleBase::Matrix3();
-    identity.image_atom = {0, 1};
-    ModuleDFPT::ModeOpImage half = identity;
-    half.gtrans_frac = ModuleBase::Vector3<double>(0.5, 0, 0);
-    half.image_atom = {1, 0};
-    const std::vector<ModuleDFPT::ModeOpImage> group = {identity, half};
-    const std::vector<ModuleBase::Vector3<double>> positions = {{0, 0, 0}, {0.5, 0, 0}};
-    const ModuleBase::Vector3<double> q(0.5, 0, 0);
-    const ModuleBase::Matrix3 lat;
-    const std::vector<ModuleBase::Vector3<int>> millers = harmonics(lat, q);
-    std::vector<ModuleDFPT::QModeOp> ops = ModuleDFPT::build_q_mode_images(group, positions, q, true);
-    ASSERT_EQ(ops.size(), 4u);
-    const bool closed = ModuleDFPT::build_q_harmonic_maps(ops, q, millers);
-    ASSERT_TRUE(closed);
-    const Modes exact = gaussian_derivatives(lat, q, positions, millers);
-    Modes projected;
-    ModuleDFPT::project_q_drho_modes(exact, ops, projected);
-    expect_same(exact, projected);
-    Modes arbitrary = exact;
-    arbitrary[0][0] += std::complex<double>(1, 2);
-    Modes once;
-    Modes twice;
-    ModuleDFPT::project_q_drho_modes(arbitrary, ops, once);
-    ModuleDFPT::project_q_drho_modes(once, ops, twice);
-    expect_same(once, twice);
+    const dfpt_test::Diamond diamond;
+    const std::vector<ModuleDFPT::ModeOpImage> group = diamond.mode_images();
+    ASSERT_EQ(group.size(), 48u);
+    const auto &lattice = diamond.lattice;
+    const auto &positions = diamond.positions;
+    const std::vector<ModuleBase::Vector3<double>> sources = {{0.173, 0.117, 0.071}, {0.5, 0, 0}};
+    for (const ModuleBase::Vector3<double> &source : sources)
+    {
+        const std::vector<ModuleBase::Vector3<int>> source_millers = harmonics(lattice, source);
+        const Modes source_values = gaussian_derivatives(lattice, source, positions, source_millers);
+        const ModuleBase::ComplexMatrix source_matrix = gram_matrix(source_values);
+        ASSERT_EQ(source_matrix.nr, 6);
+        for (const ModuleDFPT::ModeOpImage &spatial : group)
+        {
+            for (int branch = 0; branch < 2; ++branch)
+            {
+                SCOPED_TRACE(branch);
+                const bool conjugate = branch == 1;
+                const double sign = conjugate ? -1.0 : 1.0;
+                const ModuleBase::Vector3<double> rotated = source * spatial.kg;
+                ModuleBase::Vector3<double> target = rotated * sign;
+                for (int direction = 0; direction < 3; ++direction)
+                {
+                    target[direction] -= std::floor(target[direction] + 0.5);
+                }
+                ModuleDFPT::QModeOp operation;
+                const bool valid =
+                    ModuleDFPT::build_q_mode_image(spatial, positions, source, target, conjugate, operation);
+                ASSERT_TRUE(valid);
+                const std::vector<ModuleBase::Vector3<int>> target_millers = harmonics(lattice, target);
+                const Modes target_values = gaussian_derivatives(lattice, target, positions, target_millers);
+                ModuleBase::ComplexMatrix transformed = source_matrix;
+                const std::vector<ModuleDFPT::QModeOp> single = {operation};
+                ModuleDFPT::reconstruct_q_matrix(single, transformed);
+                const ModuleBase::ComplexMatrix expected = gram_matrix(target_values);
+                expect_matrix_near(transformed, expected);
+            }
+        }
+    }
 }

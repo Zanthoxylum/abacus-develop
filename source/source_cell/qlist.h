@@ -44,16 +44,27 @@ public:
      */
     ~QList();
 
+    enum class Mesh
+    {
+        Irreducible,
+        Full
+    };
+
     /**
-     * @brief Generate the Monkhorst-Pack q-point mesh and reduce it by star.
+     * @brief Generate the Monkhorst-Pack q-point mesh, optionally reduced by star.
      *
      * @param ucell unit cell
      * @param symm symmetry object
      * @param mp_grid Monkhorst-Pack grid
      * @param use_irreps whether to use irreps
+     * @param mesh Use Full when the caller selects representatives after checking grid closure.
      */
-    void generate_mesh(UnitCell& ucell, ModuleSymmetry::Symmetry& symm,
-                       const std::vector<int>& mp_grid, bool use_irreps);
+    void generate_mesh(
+        UnitCell &ucell,
+        ModuleSymmetry::Symmetry &symm,
+        const std::vector<int> &mp_grid,
+        bool use_irreps,
+        Mesh mesh = Mesh::Irreducible);
 
     /**
      * @brief Read q-points from a q-points file.

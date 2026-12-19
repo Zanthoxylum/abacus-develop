@@ -1,0 +1,5 @@
+SiC with time reversal on a 3x1x1 q mesh and 2x1x1 k mesh.
+The driver solves Gamma and (1/3,0,0), then reconstructs (2/3,0,0).
+The reference uses symmetry -1 and an explicit list of all three q
+points to solve them independently. The 9x9x9 FFT grid fits the
+signed response harmonics. The coarse cutoffs are for regression only.

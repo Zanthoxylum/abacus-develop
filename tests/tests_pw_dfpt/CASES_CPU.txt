@@ -4,6 +4,7 @@ gamma_si_aniso_reduced
 gamma_aln_nlcc_polar
 si_q_unitary
 sic_q_tr
+sic_q_star
 si_q_full
 si_q_explicit
 si_q_weighted

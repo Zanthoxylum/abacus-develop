@@ -22,8 +22,13 @@ QList::QList() {}
 
 QList::~QList() {}
 
-void QList::generate_mesh(UnitCell& ucell, ModuleSymmetry::Symmetry& symm,
-                          const std::vector<int>& mp_grid, bool use_irreps) {
+void QList::generate_mesh(
+    UnitCell &ucell,
+    ModuleSymmetry::Symmetry &symm,
+    const std::vector<int> &mp_grid,
+    bool use_irreps,
+    Mesh mesh)
+{
     if (mp_grid.size() != 3)
     {
         ModuleBase::WARNING_QUIT("QList::generate_mesh", "mp_grid must have three components.");
@@ -41,26 +46,33 @@ void QList::generate_mesh(UnitCell& ucell, ModuleSymmetry::Symmetry& symm,
     this->nkstot_nospin = this->nkstot;
     this->nks = this->nkstot;
 
-    // Star reduction: always use symmetry, always include the -q partner.
-    bool match = true;
-    std::string skpt;
-    this->reduce_by_symmetry(ucell, symm, true, skpt, match, GlobalV::MY_RANK, GlobalV::ofs_running);
-    if (!match)
+    if (mesh == Mesh::Irreducible)
     {
-        ModuleBase::WARNING("QList::generate_mesh",
-                            "Reciprocal lattice is incompatible with the real-space lattice. "
-                            "Falling back to the unreduced q-point mesh.");
-        this->nkstot = this->nks = this->nkstot_nospin;
+        // Star reduction: always use symmetry, always include the -q partner.
+        bool match = true;
+        std::string skpt;
+        this->reduce_by_symmetry(ucell, symm, true, skpt, match, GlobalV::MY_RANK, GlobalV::ofs_running);
+        if (!match)
+        {
+            ModuleBase::WARNING(
+                "QList::generate_mesh", "Reciprocal lattice is incompatible with the real-space lattice. "
+                                        "Falling back to the unreduced q-point mesh.");
+            this->nkstot = this->nks = this->nkstot_nospin;
+        }
     }
 
     // weights sum to 1 (average over the full Brillouin zone)
     this->normalize_wk(1);
 
-    // Cartesian coordinates of the reduced q-point list (from the direct ones).
+    // Convert the selected q list to Cartesian coordinates.
     // The reciprocal lattice is stored in ucell.G (columns are the reciprocal
     // primitive vectors), so q_cart = q_direct * G.
     this->kvec_d2c(ucell.G);
     this->kc_done = true;
+    if (mesh == Mesh::Full)
+    {
+        this->kvec_c_full = this->kvec_c;
+    }
 
     // little-group irreducible-representation data (opt-in)
     if (use_irreps)

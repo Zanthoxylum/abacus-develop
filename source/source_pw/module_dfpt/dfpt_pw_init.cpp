@@ -18,6 +18,7 @@
 #include "source_base/tool_title.h"
 #include <cmath>
 #include <cstdlib>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <utility>
@@ -28,6 +29,7 @@ namespace ModuleDFPT
 
 void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
 {
+    q_star_plan_ = QStarPlan();
     if (!qfile_.empty())
     {
         qlist_.read_from_file(qfile_, ucell);
@@ -39,7 +41,7 @@ void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
     else
     {
         std::vector<int> mp_grid = {nqx_, nqy_, nqz_};
-        qlist_.generate_mesh(ucell, ucell.symm, mp_grid, true);
+        qlist_.generate_mesh(ucell, ucell.symm, mp_grid, true, ModuleCell::QList::Mesh::Full);
     }
     // The uniform E-field response (q0) pipeline runs at q index 0 and is
     // only defined at Gamma, and the dyn-file polar tensors plus LO-TO
@@ -51,7 +53,8 @@ void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
     // The unwired q-list skeleton does not consume a ground-state IBZ mesh.
     if (pw_rho_ != nullptr && pw_wfc_ != nullptr && sf_ != nullptr)
     {
-        const bool ibz_requested = ModuleSymmetry::Symmetry::symm_flag != -1;
+        const int symmetry_mode = ModuleSymmetry::Symmetry::symm_flag;
+        const bool ibz_requested = symmetry_mode != -1;
         for (int iq = 0; iq < qlist_.get_nq(); ++iq)
         {
             const ModuleBase::Vector3<double> q_fractional = qlist_.get_q(iq);
@@ -60,6 +63,22 @@ void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
                 validate_response_symmetry(q_fractional, ibz_requested);
             }
         }
+        if (qfile_.empty() && ibz_requested && qlist_.get_nq() > 1)
+        {
+            setup_q_star_plan(symmetry_mode);
+        }
+    }
+}
+
+void DFPT_PW::Impl::setup_q_star_plan(int symmetry_mode)
+{
+    QStarGeometry geometry;
+    init_mesh_geometry(geometry, symmetry_mode);
+    geometry.qpoints = qlist_.kvec_d;
+    q_star_plan_ = make_q_star_plan(geometry, true);
+    if (!q_star_plan_.fallback_reason.empty())
+    {
+        std::cout << " DFPT full q mesh: " << q_star_plan_.fallback_reason << std::endl;
     }
 }
 

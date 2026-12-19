@@ -1,5 +1,5 @@
-// Per-q response states are rebuilt on the chosen little-group
-// representatives, the full mesh or the supplied weighted k list.
+// Select q-star representatives and reconstruct their partners. At each
+// solved finite q, rebuild response states on the selected k mesh.
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_nscf.h"
@@ -47,11 +47,9 @@ std::string diagonalize_response(
 }
 } // namespace
 
-QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
+void DFPT_PW::Impl::init_mesh_geometry(QMeshGeometry &geometry, int symmetry_mode) const
 {
-    QResponseGeometry geometry;
     geometry.lattice = ucell_->latvec;
-    geometry.q = data_.get_qvec(q_idx);
     geometry.full_mesh = full_kmesh_fractional_;
     geometry.fft_grid[0] = pw_rho_->nx;
     geometry.fft_grid[1] = pw_rho_->ny;
@@ -63,7 +61,6 @@ QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
         const int index = ucell_->iat2ia[atom];
         geometry.positions.push_back(ucell_->atoms[type].taud[index]);
     }
-    const int symmetry_mode = ModuleSymmetry::Symmetry::symm_flag;
     const int nops = symmetry_mode == 1 ? ucell_->symm.nrotk : 0;
     std::vector<std::vector<int>> images(nops, std::vector<int>(ucell_->nat));
     for (int op = 0; op < nops; ++op)
@@ -88,6 +85,14 @@ QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
         }
         geometry.space_group.assign(1, identity);
     }
+}
+
+QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
+{
+    QResponseGeometry geometry;
+    const int symmetry_mode = ModuleSymmetry::Symmetry::symm_flag;
+    init_mesh_geometry(geometry, symmetry_mode);
+    geometry.q = data_.get_qvec(q_idx);
     for (int ig = 0; ig < pw_rho_->npw; ++ig)
     {
         const int isz = pw_rho_->ig2isz[ig];
@@ -237,6 +242,40 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
     eig_ = energies;
     last_q_ = q_idx;
     last_ik_ = -1;
+    return ResponseResult::success();
+}
+
+int DFPT_PW::Impl::q_source(int q_idx) const
+{
+    return q_star_plan_.images.empty() ? q_idx : q_star_plan_.images[q_idx].source;
+}
+
+DFPT_PW::ResponseResult DFPT_PW::Impl::reconstruct_star_member(int q_idx)
+{
+    const QStarImage &image = q_star_plan_.images[q_idx];
+    const int source = image.source;
+    if (source < 0 || source >= q_idx || q_source(source) != source)
+    {
+        return ResponseResult::failure("Invalid q-star representative for q_index=" + std::to_string(q_idx));
+    }
+    const ResponseResult status = require_q_converged(source);
+    if (!status.ok)
+    {
+        return status;
+    }
+    ModuleBase::ComplexMatrix matrix = data_.get_dynmat_raw(source);
+    const int modes = 3 * ucell_->nat;
+    if (matrix.nr != modes || matrix.nc != modes)
+    {
+        return ResponseResult::failure("Missing q-star source matrix at q_index=" + std::to_string(source));
+    }
+    reconstruct_q_star_matrix(image, matrix);
+    data_.set_dynmat_raw(q_idx, matrix);
+    data_.set_dynmat(q_idx, matrix);
+    finalize_q_matrix(q_idx);
+    const char *kind = image.operation.conjugate ? "antiunitary" : "unitary";
+    std::cout << " DFPT q-star q #" << q_idx << " reconstructed from #" << source << " using " << kind << " operation"
+              << std::endl;
     return ResponseResult::success();
 }
 

@@ -115,7 +115,9 @@ DFPT_PW::ResponseResult DFPT_PW::verify_response_qualification() const
     const int modes = 3 * pimpl_->ucell_->nat;
     for (int q = 0; q < get_nq(); ++q)
     {
-        const ResponseResult source = pimpl_->require_q_converged(q);
+        // Reconstructed targets have spectra and matrices but no independent SCF history.
+        const int representative = pimpl_->q_source(q);
+        const ResponseResult source = pimpl_->require_q_converged(representative);
         if (!source.ok)
         {
             return source;

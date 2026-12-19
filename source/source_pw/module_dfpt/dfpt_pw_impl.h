@@ -9,6 +9,7 @@
 #include "dfpt_pw.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
+#include "dfpt_qstar.h"
 #include "dfpt_response_mesh.h"
 #include "dfpt_rho.h"
 #include "dfpt_stern.h"
@@ -87,6 +88,7 @@ class DFPT_PW::Impl
 
     // ----- initialisation helpers (dfpt_pw_init.cpp) -----
     void setup_q_list(UnitCell &ucell);
+    void setup_q_star_plan(int symmetry_mode);
     void init_submodules(
         const DFPT_PW_InitContext &ctx,
         int nk,
@@ -104,6 +106,11 @@ class DFPT_PW::Impl
     ResponseResult run_prepared_q(int q_idx, const QResponsePlan *plan);
     ResponseResult run_q0_pre(int q_idx);
     ResponseResult run_displacement_irrep_pass(int q_idx, int irrep, const QResponsePlan *plan);
+
+    // ----- q-star and per-q mesh helpers (dfpt_pw_mesh.cpp) -----
+    void init_mesh_geometry(QMeshGeometry &geometry, int symmetry_mode) const;
+    int q_source(int q_idx) const;
+    ResponseResult reconstruct_star_member(int q_idx);
     QResponsePlan make_response_plan(int q_idx) const;
     ResponseResult run_non_gamma(int q_idx);
     void init_uniform_basis(const QResponsePlan &plan, ModulePW::PW_Basis_K &basis) const;
@@ -142,6 +149,7 @@ class DFPT_PW::Impl
     /// visible as the audit channel for cross-code comparisons.
     void symmetrize_q0_tensors();
     void run_assemble(int q_idx, const QResponsePlan *plan);
+    void finalize_q_matrix(int q_idx);
 
     // ----- solve_displacement helpers (dfpt_pw_solve.cpp) -----
     ResponseResult require_q_converged(int q_idx) const;
@@ -220,6 +228,7 @@ class DFPT_PW::Impl
     DFPT_Q0 q0_;
     DFPT_Metal metal_;
     ModuleCell::QList qlist_;
+    QStarPlan q_star_plan_;
     std::unique_ptr<DFPT_HamiltShift> hamilt_;
 
     psi::Psi<std::complex<double>> gs_psi_;

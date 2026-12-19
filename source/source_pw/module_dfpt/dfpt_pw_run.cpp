@@ -8,6 +8,7 @@
 #include "source_base/tool_title.h"
 
 #include <algorithm>
+#include <iostream>
 
 namespace ModuleDFPT
 {
@@ -348,6 +349,11 @@ void DFPT_PW::Impl::run_assemble(int q_idx, const QResponsePlan *plan)
         data_.set_dynmat(q_idx, matrix);
         data_.set_dynmat_raw(q_idx, matrix);
     }
+    finalize_q_matrix(q_idx);
+}
+
+void DFPT_PW::Impl::finalize_q_matrix(int q_idx)
+{
     // translational sum-rule audit of the raw Gamma matrix (acoustic-branch
     // diagnostics; the loto-corrected matrix is audited separately below).
     // The raw audit does not consume frequencies, so the ordinary
@@ -409,11 +415,17 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
     ModuleBase::TITLE("DFPT_PW", "run_report");
     ModuleBase::timer::Scope timer("DFPT_PW", "run_report");
     const int nq = pimpl_->qlist_.get_nq();
+    int solved = 0;
     for (int q_idx = 0; q_idx < nq; ++q_idx)
     {
         const ModuleBase::Vector3<double> q = pimpl_->data_.get_qvec(q_idx);
         ResponseResult result = ResponseResult::success();
-        if (pimpl_->wired() && q.norm2() >= 1e-20)
+        const bool reconstruct = pimpl_->q_source(q_idx) != q_idx;
+        if (reconstruct)
+        {
+            result = pimpl_->reconstruct_star_member(q_idx);
+        }
+        else if (pimpl_->wired() && q.norm2() >= 1e-20)
         {
             result = pimpl_->run_non_gamma(q_idx);
         }
@@ -430,6 +442,11 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
             pimpl_->data_.discard_responses();
             return result;
         }
+        solved += !reconstruct;
+    }
+    if (pimpl_->wired() && pimpl_->qfile_.empty() && nq > 1)
+    {
+        std::cout << " DFPT q-star: " << solved << "/" << nq << " q points solved" << std::endl;
     }
     return ResponseResult::success();
 }

@@ -35,6 +35,18 @@ The driver restores the ground-state basis, wavefunctions, occupations and
 energies after each finite q, including a failed response. Gamma continues
 to use the original ground-state projectors.
 
+## Reconstruction between q points
+
+For automatic meshes, `dfpt_qstar.cpp` checks the q, k and FFT grids
+before selecting representatives. The driver keeps the full q list.
+Each target references an earlier, converged representative. Both
+matrix indices transform with atom images, Cartesian rotations and
+the translation phases at the target q. Antiunitary maps also conjugate
+the matrix. The driver starts from the raw force constants and runs
+the usual finalization at the target. Publication checks the source
+convergence and each target's own matrix and spectrum. Explicit q
+lists and `symmetry -1` retain independent solves.
+
 ## Gamma response
 
 The ground-state IBZ k weights count complete stars, but a Cartesian

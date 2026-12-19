@@ -36,3 +36,26 @@ If the mesh, FFT grid or active harmonic support is incompatible with the
 selected operations, the solver reports the reason and uses the full list.
 These checks apply at each requested q independently. Gamma uses the
 ground-state basis and ordering.
+
+## Equivalent points on a q mesh
+
+A q star groups different q points related by symmetry. For an automatic
+`dfpt_qmesh`, PW DFPT keeps every point in mesh order. It solves the first
+member of each star and reconstructs the matrices of its partners.
+
+- `symmetry -1` solves every q independently.
+- `symmetry 0` can map q to −q by time reversal.
+- `symmetry 1` also uses the spatial operations of the crystal.
+
+For example, with `symmetry 0` and `dfpt_qmesh 3 1 1`, a compatible grid
+gives `2/3 q points solved`. The driver solves Gamma and (⅓, 0, 0) and
+reconstructs (⅔, 0, 0) by complex conjugation. All three spectra and,
+when requested, all three dynamical matrix files are written. The number
+of k pairs at each solved q is determined separately.
+
+A `dfpt_qfile` takes precedence and each listed q is solved in file order.
+For an automatic mesh, the driver also solves every q if the operations
+do not preserve the q mesh, full k mesh or FFT grid, or if the response
+harmonics cannot be guaranteed to fit the grid. The log gives the reason.
+A failed representative stops the calculation. Reconstructed points have
+no separate response iterations or wavefunctions.

@@ -10,16 +10,20 @@ namespace ModuleDFPT
 {
 /// Geometry needed before choosing a response list. All reciprocal vectors
 /// use the lattice's dimensionless reciprocal units (without 2pi/lat0).
-struct QResponseGeometry
+struct QMeshGeometry
 {
     ModuleBase::Matrix3 lattice;
-    ModuleBase::Vector3<double> q;
     std::vector<ModeOpImage> space_group;
     std::vector<ModuleBase::Vector3<double>> positions;
     std::vector<ModuleBase::Vector3<double>> full_mesh;
-    std::vector<ModuleBase::Vector3<int>> rho_millers;
     int fft_grid[3];
     double valence_response_cutoff; ///< 4*ecutwfc/tpiba^2
+};
+
+struct QResponseGeometry : QMeshGeometry
+{
+    ModuleBase::Vector3<double> q;
+    std::vector<ModuleBase::Vector3<int>> rho_millers;
 };
 
 /// A per-q choice of list AND projector, made before any response NSCF.
@@ -33,6 +37,12 @@ struct QResponsePlan
     std::string fallback_reason;
     int full_mesh_size;
 };
+
+/// Check the actual k mesh and FFT grid under the selected signed operations.
+/// Shared by per-q reduction and reconstruction between different q points.
+bool response_mesh_closed(
+    const std::vector<QModeOp> &ops, const std::vector<ModuleBase::Vector3<double>> &full_mesh,
+    const int (&fft_grid)[3]);
 
 QResponsePlan make_q_response_plan(const QResponseGeometry &geometry, bool include_time_reversal);
 

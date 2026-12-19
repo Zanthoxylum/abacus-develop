@@ -180,6 +180,35 @@ void DFPTResponseTest::set_complete_results()
     set_q_complete(1);
 }
 
+void DFPTResponseTest::prepare_q_star()
+{
+    ModuleSymmetry::Symmetry::symm_flag = 0;
+    cell_.atoms[0].taud.resize(1);
+    driver_.set_qfile("");
+    driver_.set_qmesh(3, 1, 1);
+    impl().full_kmesh_fractional_ = {{0, 0, 0}};
+    impl().setup_q_list(cell_);
+}
+
+TEST_F(DFPTResponseTest, ReconstructedMemberRequiresVerifiedSourceAndCompleteOutput)
+{
+    prepare_q_star();
+    ASSERT_EQ(driver_.get_nq(), 3);
+    const DFPT_PW::ResponseResult result = driver_.run_report();
+    ASSERT_TRUE(result.ok) << result.message;
+    EXPECT_GT(data().get_current_iter(0, 0), 0);
+    EXPECT_GT(data().get_current_iter(1, 0), 0);
+    EXPECT_EQ(data().get_current_iter(2, 0), 0);
+    EXPECT_TRUE(data().get_residuals(2, 0).empty());
+    ASSERT_TRUE(driver_.verify_response_qualification().ok);
+
+    data().set_converged(1, 0, false);
+    expect_failure(driver_.verify_response_qualification(), "Unverified DFPT response");
+    data().set_converged(1, 0, true);
+    data().set_phon_freq(2, {});
+    expect_failure(driver_.verify_response_qualification(), "complete phonon spectrum");
+}
+
 TEST_F(DFPTResponseTest, CompleteFiniteResultsPassPublicationQualification)
 {
     set_complete_results();

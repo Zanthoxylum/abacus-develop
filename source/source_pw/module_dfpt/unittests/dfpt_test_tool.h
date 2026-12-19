@@ -50,6 +50,7 @@ class DFPTResponseTest : public ::testing::Test
     DFPT_PW::ResponseResult run_displacement_pass();
     DFPT_PW::ResponseResult run_field_orbit();
     void expect_failure(const DFPT_PW::ResponseResult &result, const std::string &reason);
+    void prepare_q_star();
     void set_q_complete(int iq);
     void set_complete_results();
 };
