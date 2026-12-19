@@ -1,0 +1,4 @@
+Cubic AlN at L with three explicit X points and NLCC on Al only.
+The reference uses the Al UPF radial transform on the shifted first-order
+and unshifted second-order spheres, with a direct Fourier sum for the
+second derivative. The coarse mesh and frequencies are for regression only.

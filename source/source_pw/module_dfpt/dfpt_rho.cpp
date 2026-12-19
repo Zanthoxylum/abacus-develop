@@ -23,13 +23,16 @@ DFPT_Rho::DFPT_Rho() {}
 // deleters see the complete types. The body is implicitly generated.
 DFPT_Rho::~DFPT_Rho() = default;
 
-void DFPT_Rho::init(const Config &cfg)
+void DFPT_Rho::init(const Config &cfg) { init(cfg, -1.0); }
+
+void DFPT_Rho::init(const Config &cfg, double core_ggecut)
 {
     ModuleBase::TITLE("DFPT_Rho", "init");
     ModuleBase::timer::start("DFPT_Rho", "init");
     nspin_ = cfg.nspin;
     nrxx_ = cfg.nrxx;
     pw_rho_ = cfg.pw_rho;
+    core_ggecut_ = core_ggecut;
     pw_wfc_ = cfg.pw_wfc;
     recip_matrix_ = cfg.recip_matrix;
     mix_beta_ = cfg.mix_beta;
@@ -301,9 +304,6 @@ void DFPT_Rho::compute_drhoc_g(
 {
     ModuleBase::TITLE("DFPT_Rho", "compute_drhoc_g");
     ModuleBase::timer::start("DFPT_Rho", "compute_drhoc_g");
-    // the q-shifted core-density response lives in module_charge
-    // (set_drho_core) next to its ground-state sibling set_rho_core;
-    // this is a thin delegate keeping the DFPT_Rho call surface stable
     if (pw_rho_ == nullptr)
     {
         drhoc_g.clear();
@@ -311,6 +311,20 @@ void DFPT_Rho::compute_drhoc_g(
         return;
     }
     module_charge::set_drho_core(ucell, iat, dir, q_cart, *pw_rho_, drhoc_g);
+    // Filter the shifted harmonics in place to preserve the response FFT indexing.
+    if (core_ggecut_ >= 0.0)
+    {
+        const int count = static_cast<int>(drhoc_g.size());
+        for (int ig = 0; ig < count; ++ig)
+        {
+            const ModuleBase::Vector3<double> gq = pw_rho_->gcar[ig] + q_cart;
+            const double gq2 = gq.norm2();
+            if (outside_core_support(gq2))
+            {
+                drhoc_g[ig] = 0.0;
+            }
+        }
+    }
     ModuleBase::timer::end("DFPT_Rho", "compute_drhoc_g");
 }
 

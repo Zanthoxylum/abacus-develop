@@ -95,6 +95,9 @@ class DFPT_Rho
     ~DFPT_Rho();
 
     void init(const Config &cfg);
+    /// On a complete response grid, retain the ground-state core cutoff in units of (2 pi / lat0)^2.
+    void init(const Config &cfg, double core_ggecut);
+    bool outside_core_support(double g2) const { return core_ggecut_ >= 0.0 && g2 > core_ggecut_; }
 
     void compute_drho(
         const psi::Psi<std::complex<double>> &psi,
@@ -105,7 +108,7 @@ class DFPT_Rho
     /// q-shifted first-order core-density amplitude for an nlcc
     /// pseudopotential atom displaced along (iat, dir), in G space:
     ///   d rho_core/d tau_dir (G+q) = -i tpiba (G+q)_dir
-    ///       * rho_core~(|G+q|) * exp(i (G+q) tau_iat)
+    ///       * rho_core~(|G+q|) * exp(-i (G+q) tau_iat)
     /// where rho_core~ is the radial spherical-Bessel FT of the core
     /// charge (the same non_linear_core_correction used by the ground
     /// state). Non-nlcc atoms / types give zero. The result enters the
@@ -183,6 +186,7 @@ class DFPT_Rho
     int nspin_ = 1;
     int nrxx_ = 0;
     ModulePW::PW_Basis *pw_rho_ = nullptr;
+    double core_ggecut_ = -1.0; ///< Negative when the basis itself enforces the core cutoff.
     ModulePW::PW_Basis_K *pw_wfc_ = nullptr;
     ///< reciprocal lattice matrix in 1/lat0 (UnitCell::G convention)
     ModuleBase::Matrix3 recip_matrix_;
