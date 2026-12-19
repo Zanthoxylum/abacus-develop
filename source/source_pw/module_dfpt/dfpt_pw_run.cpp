@@ -2,6 +2,7 @@
 // assembling its force constants, Born charges and phonon spectrum.
 #include "dfpt_pw_impl.h"
 #include "dfpt_symm.h"
+#include "dfpt_validation.h"
 
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
@@ -79,8 +80,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
     // projection INSIDE the SCF map. Wavefunctions keep their GS gauge;
     // their bilinear observables are star-completed before ASR below.
     const ModuleBase::Vector3<double> q_frac = data_.get_qvec(q_idx);
-    const bool orbit_mode =
-        q_frac.norm2() < 1.0e-20 && ModuleSymmetry::Symmetry::symm_flag == 1 && ucell_->symm.nrotk > 1;
+    const bool orbit_mode = is_gamma_q(q_frac) && ModuleSymmetry::Symmetry::symm_flag == 1 && ucell_->symm.nrotk > 1;
     double worst = 0.0;
     if (orbit_mode)
     {
@@ -334,7 +334,7 @@ void DFPT_PW::Impl::run_assemble(int q_idx)
     phon_.assemble(q_idx, data_);
     const ModuleBase::Vector3<double> q_frac = data_.get_qvec(q_idx);
     const bool spatial_completion = wired() && ModuleSymmetry::Symmetry::symm_flag == 1 && ucell_->symm.nrotk > 1;
-    if (wired() && q_frac.norm2() < 1.0e-20 && (spatial_completion || gs_time_reversal_reduced_))
+    if (wired() && is_gamma_q(q_frac) && (spatial_completion || gs_time_reversal_reduced_))
     {
         // Complete the IBZ bilinears with the same mode action used by
         // the SCF projector, before ASR or LO-TO changes the physical

@@ -81,7 +81,9 @@ void DFPT_KQ_Basis::init(
     // every consumer of this basis must stay in the same order. The exact
     // scan below must preserve that contract for q != 0, whose ball no GS
     // order can express.
-    if (q_cart.norm2() < 1.0e-12)
+    // The data layer has already canonicalized Gamma in fractional coordinates.
+    // Even a small nonzero Cartesian shift must enter both gk2 and G+k+q.
+    if (q_cart == ModuleBase::Vector3<double>())
     {
         // per-k ground-state order: the production arrays (npwk/gcar/gk2/
         // igl2isz_k) are exactly what dfpt_pw_q0.cpp reads

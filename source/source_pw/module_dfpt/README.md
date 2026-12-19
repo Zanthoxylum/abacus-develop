@@ -17,6 +17,12 @@ list is not a full-mesh fallback.
 
 ## Gamma response
 
+DFPT treats a phonon wavevector as Gamma when its squared norm in fractional
+reciprocal coordinates is strictly below `1e-20`. The response uses exact zero
+for these points before conversion to Cartesian coordinates. All other points
+use a shifted basis, even in a cell where the Cartesian shift is very small.
+This criterion also applies to the first q point required by `dfpt_compute_q0`.
+
 Actual GS sampling facts are passed explicitly during initialization.
 For symmetry 0, compare the original and stored MP counts. For symmetry 1,
 inspect the appended TR k-star members. Complete omitted conjugate partners

@@ -1,4 +1,5 @@
 #include "dfpt_rho.h"
+#include "dfpt_validation.h"
 
 #include "dfpt_kq_basis.h"
 #include "source_base/constants.h"
@@ -57,12 +58,6 @@ void DFPT_Rho::init(const Config &cfg)
     ModuleBase::timer::end("DFPT_Rho", "init");
 }
 
-bool DFPT_Rho::is_gamma_q_(const ModuleBase::Vector3<double> &q)
-{
-    const double gamma_tol = 1.0e-10; ///< empirical parameter: fractional-q tolerance for the Gamma test
-    return std::abs(q.x) < gamma_tol && std::abs(q.y) < gamma_tol && std::abs(q.z) < gamma_tol;
-}
-
 void DFPT_Rho::add_band_(
     int ik,
     int ib,
@@ -118,7 +113,7 @@ void DFPT_Rho::make_drho_r_(
     std::vector<std::complex<double>> a_clean(pw_rho_->nrxx);
     pw_rho_->recip2real(drho_g.data(), a_clean.data());
     drho_r.resize(pw_rho_->nrxx);
-    if (is_gamma_q_(q_frac))
+    if (is_gamma_q(q_frac))
     {
         for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
         {
@@ -144,17 +139,15 @@ void DFPT_Rho::make_drho_r_(
     }
 }
 
-void DFPT_Rho::zero_neg_q_(const ModuleBase::Vector3<double> &q_cart, std::vector<std::complex<double>> &drho_g) const
+void DFPT_Rho::zero_neg_q_(const ModuleBase::Vector3<double> &q_frac, std::vector<std::complex<double>> &drho_g) const
 {
     // charge conservation: the Delta = -q harmonic (G+q = 0 component of the
     // response density) must vanish whenever -q falls on a reciprocal
     // lattice vector; for a generic q inside the cell this never triggers
-    const ModuleBase::Vector3<double> mq_cart(-q_cart.x, -q_cart.y, -q_cart.z);
-    const ModuleBase::Vector3<double> mfrac = mq_cart * recip_matrix_.Inverse();
-    const double mr[3] = {std::round(mfrac.x), std::round(mfrac.y), std::round(mfrac.z)};
-    const double gvec_match_tol = 1.0e-6; ///< empirical parameter: folded -q reciprocal-vector match tolerance
-    if (std::abs(mfrac.x - mr[0]) < gvec_match_tol && std::abs(mfrac.y - mr[1]) < gvec_match_tol &&
-        std::abs(mfrac.z - mr[2]) < gvec_match_tol)
+    const double mr[3] = {-std::round(q_frac.x), -std::round(q_frac.y), -std::round(q_frac.z)};
+    const ModuleBase::Vector3<double> nearest(mr[0], mr[1], mr[2]);
+    const ModuleBase::Vector3<double> residual = q_frac + nearest;
+    if (is_gamma_q(residual))
     {
         // locate the rho-grid G equal to -q through its FFT cell
         const int cix = (static_cast<int>(mr[0]) % pw_rho_->nx + pw_rho_->nx) % pw_rho_->nx;
@@ -225,7 +218,7 @@ void DFPT_Rho::compute_drho(
     // one-sided sticks whose -G falls outside it. Away from q = 0 the +q
     // harmonic of the response is exactly the one-sided object and no
     // completion applies.
-    if (is_gamma_q_(q_frac))
+    if (is_gamma_q(q_frac))
     {
         for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
         {
@@ -238,7 +231,7 @@ void DFPT_Rho::compute_drho(
     pw_rho_->real2recip(a_r.data(), drho_g.data());
 
     // charge conservation: zero the Delta = -q harmonic
-    zero_neg_q_(q_cart, drho_g);
+    zero_neg_q_(q_frac, drho_g);
     data.set_drho_g(q_idx, 0, drho_g);
 
     // real-space manifest density

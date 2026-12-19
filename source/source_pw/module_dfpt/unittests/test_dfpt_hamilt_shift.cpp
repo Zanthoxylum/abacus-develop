@@ -303,6 +303,49 @@ void check_layout(int nz, int nk, int block_z)
     EXPECT_EQ(different_owners > 0, ranks > 1);
 }
 
+TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
+{
+    // A shifted sphere still requires a single rank.
+    Domain pool;
+    pool.initialize(POOL_WORLD);
+    if (pool.size() != 1)
+    {
+        GTEST_SKIP();
+    }
+    const ModuleBase::Matrix3 cell(1, 0, 0.25, 0, 1, 0, 0, 0, 1.5);
+    const Vector k(0.25, -0.125, 0.375);
+    ModulePW::PW_Basis rho;
+    ModulePW::PW_Basis_K wfc;
+    rho.initmpi(1, 0, POOL_WORLD);
+    rho.initgrids(ModuleBase::TWO_PI, cell, 16, 16, 16);
+    rho.initparameters(false, charge_cutoff);
+    rho.setuptransform();
+    rho.collect_local_pw();
+    wfc.initmpi(1, 0, POOL_WORLD);
+    wfc.initgrids(ModuleBase::TWO_PI, cell, rho.nx, rho.ny, rho.nz);
+    wfc.initparameters(false, wave_cutoff, 1, &k);
+    wfc.setuptransform();
+    wfc.collect_local_pw();
+    UnitCell empty;
+    empty.nat = 0;
+    empty.ntype = 0;
+    empty.tpiba2 = 1.0;
+    const std::vector<double> potential(rho.nrxx);
+    ModuleDFPT::DFPT_HamiltShift op(empty, &rho, &wfc, potential, nullptr);
+    const Vector fractional(0, 0, 1e-8);
+    const Vector q = fractional * rho.G;
+    const Vector center = k * rho.G + q;
+    op.set_context(q, 0);
+    const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
+    ASSERT_GT(op.dimension(), 0);
+    EXPECT_EQ(basis.get_kplusq(), center);
+    for (int i = 0; i < op.dimension(); ++i)
+    {
+        const Vector shifted = basis.get_gcar(i) + center;
+        EXPECT_DOUBLE_EQ(basis.get_gk2(i), shifted.norm2());
+    }
+}
+
 TEST(DFPTHamiltShift, GammaOnEvenSlabs) { check_layout(12, 1, 1); }
 
 TEST(DFPTHamiltShift, GammaWithNonzeroElectronicKOnUnevenSlabs) { check_layout(9, 2, 1); }
