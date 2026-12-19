@@ -35,7 +35,8 @@ bool response_mesh_closed(
             {direct.e31, direct.e32, direct.e33}};
         for (int j = 0; j < 3; ++j)
         {
-            const bool translation_fits = integer(fft_grid[j] * op.spatial.gtrans_frac[j]);
+            const double grid_translation = fft_grid[j] * op.spatial.gtrans_frac[j];
+            const bool translation_fits = integer(grid_translation);
             if (!translation_fits)
             {
                 return false;

@@ -26,6 +26,15 @@ void QList::generate_mesh(
     UnitCell &ucell,
     ModuleSymmetry::Symmetry &symm,
     const std::vector<int> &mp_grid,
+    bool use_irreps)
+{
+    this->generate_mesh(ucell, symm, mp_grid, use_irreps, Mesh::Irreducible);
+}
+
+void QList::generate_mesh(
+    UnitCell &ucell,
+    ModuleSymmetry::Symmetry &symm,
+    const std::vector<int> &mp_grid,
     bool use_irreps,
     Mesh mesh)
 {

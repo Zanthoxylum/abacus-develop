@@ -129,7 +129,8 @@ void expect_matrix_near(const ModuleBase::ComplexMatrix &actual, const ModuleBas
     {
         for (int column = 0; column < expected.nc; ++column)
         {
-            const double error = std::abs(actual(row, column) - expected(row, column));
+            const std::complex<double> difference = actual(row, column) - expected(row, column);
+            const double error = std::abs(difference);
             EXPECT_LT(error, 2e-12) << "row " << row << ", column " << column;
         }
     }
@@ -428,8 +429,8 @@ TEST(DFPTQStarRepresentation, DiamondSourceToTargetGaussianGramMatrix)
     const dfpt_test::Diamond diamond;
     const std::vector<ModuleDFPT::ModeOpImage> group = diamond.mode_images();
     ASSERT_EQ(group.size(), 48u);
-    const auto &lattice = diamond.lattice;
-    const auto &positions = diamond.positions;
+    const ModuleBase::Matrix3 &lattice = diamond.lattice;
+    const std::vector<ModuleBase::Vector3<double>> &positions = diamond.positions;
     const std::vector<ModuleBase::Vector3<double>> sources = {{0.173, 0.117, 0.071}, {0.5, 0, 0}};
     for (const ModuleBase::Vector3<double> &source : sources)
     {
@@ -448,7 +449,8 @@ TEST(DFPTQStarRepresentation, DiamondSourceToTargetGaussianGramMatrix)
                 ModuleBase::Vector3<double> target = rotated * sign;
                 for (int direction = 0; direction < 3; ++direction)
                 {
-                    target[direction] -= std::floor(target[direction] + 0.5);
+                    const double shifted = target[direction] + 0.5;
+                    target[direction] -= std::floor(shifted);
                 }
                 ModuleDFPT::QModeOp operation;
                 const bool valid =

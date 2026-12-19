@@ -256,7 +256,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::reconstruct_star_member(int q_idx)
     const int source = image.source;
     if (source < 0 || source >= q_idx || q_source(source) != source)
     {
-        return ResponseResult::failure("Invalid q-star representative for q_index=" + std::to_string(q_idx));
+        const std::string reason = "Invalid q-star representative for q_index=" + std::to_string(q_idx);
+        return ResponseResult::failure(reason);
     }
     const ResponseResult status = require_q_converged(source);
     if (!status.ok)
@@ -267,7 +268,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::reconstruct_star_member(int q_idx)
     const int modes = 3 * ucell_->nat;
     if (matrix.nr != modes || matrix.nc != modes)
     {
-        return ResponseResult::failure("Missing q-star source matrix at q_index=" + std::to_string(source));
+        const std::string reason = "Missing q-star source matrix at q_index=" + std::to_string(source);
+        return ResponseResult::failure(reason);
     }
     reconstruct_q_star_matrix(image, matrix);
     data_.set_dynmat_raw(q_idx, matrix);

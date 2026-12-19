@@ -44,6 +44,13 @@ public:
      */
     ~QList();
 
+    /// Generate the conventional star-reduced mesh.
+    void generate_mesh(
+        UnitCell &ucell,
+        ModuleSymmetry::Symmetry &symm,
+        const std::vector<int> &mp_grid,
+        bool use_irreps);
+
     enum class Mesh
     {
         Irreducible,
@@ -64,7 +71,7 @@ public:
         ModuleSymmetry::Symmetry &symm,
         const std::vector<int> &mp_grid,
         bool use_irreps,
-        Mesh mesh = Mesh::Irreducible);
+        Mesh mesh);
 
     /**
      * @brief Read q-points from a q-points file.

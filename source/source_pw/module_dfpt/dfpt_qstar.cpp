@@ -11,7 +11,8 @@ bool equivalent(const ModuleBase::Vector3<double> &first, const ModuleBase::Vect
     for (int direction = 0; direction < 3; ++direction)
     {
         const double difference = first[direction] - second[direction];
-        if (!std::isfinite(difference) || std::abs(difference - std::round(difference)) > 1e-8)
+        const double remainder = difference - std::round(difference);
+        if (!std::isfinite(difference) || std::abs(remainder) > 1e-8)
         {
             return false;
         }
@@ -70,9 +71,12 @@ QStarPlan make_q_star_plan(const QStarGeometry &geometry, bool include_time_reve
     {
         for (int direction = 0; direction < 3; ++direction)
         {
-            const double extent = std::sqrt(geometry.valence_response_cutoff * rows[direction].norm2());
-            const double lower = std::ceil(-extent - point[direction] - 1e-10);
-            const double upper = std::floor(extent - point[direction] + 1e-10);
+            const double extent_squared = geometry.valence_response_cutoff * rows[direction].norm2();
+            const double extent = std::sqrt(extent_squared);
+            const double minimum = -extent - point[direction] - 1e-10;
+            const double maximum = extent - point[direction] + 1e-10;
+            const double lower = std::ceil(minimum);
+            const double upper = std::floor(maximum);
             const int signed_lower = -(geometry.fft_grid[direction] - 1) / 2;
             const int signed_upper = geometry.fft_grid[direction] / 2;
             if (!std::isfinite(extent) || lower < signed_lower || upper > signed_upper)

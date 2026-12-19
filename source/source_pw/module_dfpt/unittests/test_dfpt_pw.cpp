@@ -193,10 +193,12 @@ TEST_F(DFPTResponseTest, ReconstructedMemberRequiresVerifiedSourceAndCompleteOut
     ASSERT_TRUE(driver_.verify_response_qualification().ok);
 
     data().set_converged(1, 0, false);
-    expect_failure(driver_.verify_response_qualification(), "Unverified DFPT response");
+    const DFPT_PW::ResponseResult unverified = driver_.verify_response_qualification();
+    expect_failure(unverified, "Unverified DFPT response");
     data().set_converged(1, 0, true);
     data().set_phon_freq(2, {});
-    expect_failure(driver_.verify_response_qualification(), "complete phonon spectrum");
+    const DFPT_PW::ResponseResult incomplete = driver_.verify_response_qualification();
+    expect_failure(incomplete, "complete phonon spectrum");
 }
 
 TEST_F(DFPTResponseTest, CompleteFiniteResultsPassPublicationQualification)
