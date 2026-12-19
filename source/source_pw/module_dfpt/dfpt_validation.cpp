@@ -10,6 +10,15 @@
 namespace ModuleDFPT
 {
 
+const char *response_layout_error(int processes)
+{
+    if (processes == 1)
+    {
+        return "";
+    }
+    return "PW DFPT currently requires one MPI process. Run ABACUS directly or use mpiexec -n 1.";
+}
+
 void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional, bool ibz_requested)
 {
     const double gamma_norm2 = 1.0e-20; ///< match the joint Gamma solver's fractional-q criterion

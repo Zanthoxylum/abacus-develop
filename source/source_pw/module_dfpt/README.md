@@ -92,6 +92,12 @@ ASR or relaxing an existing reference.
 
 ## Error reporting and output generation
 
+Run PW DFPT directly or with `mpiexec -n 1`. The solver checks the world
+size before ground-state setup, including when each k-point pool has
+only one process. A multi-process launch fails with status 1. If the
+session starts, the writer attempts to record `Failed` for this run
+before reporting the error.
+
 `DFPT_PW::run_report()` returns the first failed solve and its diagnostic
 before any dependent response or matrix assembly. The ESolver checks this
 result and verifies the data before publication. For a known failure it

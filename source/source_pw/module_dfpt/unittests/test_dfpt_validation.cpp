@@ -21,6 +21,15 @@ void expect_rejected(
 }
 } // namespace
 
+TEST(DFPTValidation, OnlyOneWorldProcessCanStartResponse)
+{
+    EXPECT_STREQ(ModuleDFPT::response_layout_error(1), "");
+    const std::string error = ModuleDFPT::response_layout_error(2);
+    EXPECT_NE(error.find("one MPI process"), std::string::npos);
+    EXPECT_NE(error.find("mpiexec -n 1"), std::string::npos);
+    EXPECT_EQ(ModuleDFPT::response_layout_error(4), error);
+}
+
 TEST(DFPTValidation, UnconvergedScfCannotStartResponse)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";

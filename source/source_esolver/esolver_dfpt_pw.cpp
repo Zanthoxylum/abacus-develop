@@ -12,6 +12,7 @@
 #include "source_base/macros.h"
 #include "source_base/math_polyint.h"
 #include "source_base/parallel_cell.h"
+#include "source_base/parallel_common.h"
 #include "source_base/tool_quit.h"
 #include "source_estate/module_charge/charge.h"
 #include "source_estate/module_pot/pot_xc_fdm.h"
@@ -212,11 +213,26 @@ void ESolver_DFPT_PW::before_all_runners(BaseCell &basecell, const Input_para &i
     ModuleBase::TITLE("ESolver_DFPT_PW", "before_all_runners");
 
     const std::string output_directory = "OUT." + inp.suffix;
-    const int output_rank = ModuleBase::world_comm_domain().rank();
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int output_rank = world.rank();
+    const int processes = world.size();
     std::string error;
-    if (!dfpt_session_.begin(output_directory, output_rank, &GlobalV::ofs_running, error))
+    const bool started = dfpt_session_.begin(output_directory, output_rank, &GlobalV::ofs_running, error);
+    if (started)
+    {
+        error = ModuleDFPT::response_layout_error(processes);
+    }
+    if (!error.empty())
     {
         dfpt_session_.mark_failed();
+    }
+    // Let the writer invalidate any previous Complete before another rank exits.
+    if (processes > 1)
+    {
+        Parallel_Common::bcast_string(error);
+    }
+    if (!error.empty())
+    {
         ModuleBase::WARNING_QUIT("ESolver_DFPT_PW", error);
     }
 
