@@ -13,6 +13,7 @@
 #include "source_base/constants.h"
 #include "source_base/global_function.h"
 #include "source_base/timer.h"
+#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 #include "source_cell/qlist.h"
 #include "source_cell/stru_fac.h"
@@ -34,7 +35,85 @@ DFPT_PW::Impl::Impl() {}
 
 DFPT_PW::Impl::~Impl() {}
 
-bool DFPT_PW::Impl::wired() const { return pw_rho_ != nullptr && pw_wfc_ != nullptr; }
+namespace
+{
+void require_input(const void *input, const char *name)
+{
+    if (input == nullptr)
+    {
+        const std::string message = std::string("Missing DFPT input ") + name;
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", message);
+    }
+}
+
+bool empty_test_context(const DFPT_PW_InitContext &ctx)
+{
+    return ctx.pw_rho == nullptr && ctx.pw_wfc == nullptr && ctx.sf == nullptr && ctx.psi->size() == 0 &&
+           ctx.veff_r->empty() && ctx.wg->nr == 0 && ctx.wg->nc == 0 && ctx.eig->nr == 0 && ctx.eig->nc == 0 &&
+           ctx.xc == nullptr && ctx.vxc_r == nullptr && !ctx.gs_time_reversal_reduced;
+}
+
+bool matches_states(const ModuleBase::matrix &values, const psi::Psi<std::complex<double>> &states)
+{
+    return values.c != nullptr && values.nr == states.get_nk() && values.nc == states.get_nbands();
+}
+
+void validate_ground_state(const DFPT_PW_InitContext &ctx)
+{
+    const int nk = ctx.psi->get_nk();
+    if (ctx.psi->size() == 0 || !ctx.psi->get_k_first() || nk != ctx.pw_wfc->nks || ctx.pw_wfc->npwk == nullptr ||
+        ctx.pw_wfc->npwk_max <= 0 || ctx.psi->get_nbasis() < ctx.pw_wfc->npwk_max)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state wavefunctions must cover the k-point basis");
+    }
+    if (!matches_states(*ctx.wg, *ctx.psi) || !matches_states(*ctx.eig, *ctx.psi))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state occupations and eigenvalues must match psi");
+    }
+}
+
+void validate_local_potentials(const DFPT_PW_InitContext &ctx)
+{
+    // An empty local potential is valid on a rank with no real-space planes.
+    const int nrxx = ctx.pw_rho->nrxx;
+    if (ctx.pw_rho->nxyz <= 0 || nrxx < 0 || ctx.veff_r->size() != static_cast<size_t>(nrxx))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "veff_r must match the local charge grid");
+    }
+    if (ctx.vxc_r != nullptr && !ctx.vxc_r->empty() && ctx.vxc_r->size() != ctx.veff_r->size())
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "vxc_r must be empty or match the local charge grid");
+    }
+}
+} // namespace
+
+void DFPT_PW::Impl::bind_response_inputs(const DFPT_PW_InitContext &ctx)
+{
+    require_input(ctx.ucell, "ucell");
+    require_input(ctx.psi, "psi");
+    require_input(ctx.veff_r, "veff_r");
+    require_input(ctx.wg, "wg");
+    require_input(ctx.eig, "eig");
+    if (ctx.ucell->nat <= 0 || ctx.ucell->ntype <= 0 || ctx.ucell->atoms == nullptr)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "DFPT requires a populated unit cell");
+    }
+
+    pw_rho_ = ctx.pw_rho;
+    pw_wfc_ = ctx.pw_wfc;
+    sf_ = ctx.sf;
+    if (wired())
+    {
+        validate_ground_state(ctx);
+        validate_local_potentials(ctx);
+    }
+    else if (!empty_test_context(ctx))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "DFPT response requires pw_rho, pw_wfc and sf together");
+    }
+}
+
+bool DFPT_PW::Impl::wired() const { return pw_rho_ != nullptr && pw_wfc_ != nullptr && sf_ != nullptr; }
 
 std::string DFPT_PW::Impl::response_context(
     const char *stage,

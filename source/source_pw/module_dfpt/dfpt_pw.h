@@ -29,11 +29,10 @@ namespace ModuleDFPT
 
 class XC_First_Order;
 
-/// Bundled initialisation context for DFPT_PW (see dfpt_pw_impl.h for the
-/// full field-level doxygen). Forward-declared here so callers can build a
-/// struct aggregate without pulling the heavy impl header; the detailed
-/// field docs live alongside the private impl header that actually uses
-/// each field.
+/// ucell, psi, veff_r, wg and eig must always point to live objects.
+/// A response needs both PW bases and the structure factor together.
+/// Only q-list tests may omit all three and supply empty ground-state
+/// objects. Such a driver cannot publish response results.
 struct DFPT_PW_InitContext
 {
     /// Sampling metadata from the actual GS reduction, not a response switch.
@@ -76,8 +75,7 @@ struct DFPT_PW_InitContext
  *           + dV_sc)|psi_n> with the k+q occupied states as the projector
  *        -> compute_drho -> mix_drho ]*
  *   -> accumulate_electron -> assemble -> diagonalize (+ LO-TO at q = 0).
- * With null bases (design-phase skeleton) run() keeps the documented
- * first-iteration-converged fallback of the irrep bookkeeping loop.
+ * The empty test context exercises only q and irrep bookkeeping.
  */
 class DFPT_PW
 {

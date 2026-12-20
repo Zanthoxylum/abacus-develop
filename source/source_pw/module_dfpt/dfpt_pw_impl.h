@@ -203,6 +203,8 @@ class DFPT_PW::Impl
         int nk,
         int nbands);
 
+    /// Reject partial inputs before any ground-state arrays are copied.
+    void bind_response_inputs(const DFPT_PW_InitContext &ctx);
     bool wired() const;
 
     DFPT_PW_Data data_;

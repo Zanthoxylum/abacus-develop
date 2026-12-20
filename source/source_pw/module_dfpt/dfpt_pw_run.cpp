@@ -395,6 +395,10 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
 {
     ModuleBase::TITLE("DFPT_PW", "run_report");
     ModuleBase::timer::Scope timer("DFPT_PW", "run_report");
+    if (pimpl_->ucell_ == nullptr)
+    {
+        return ResponseResult::failure("DFPT_PW::init must precede the response calculation");
+    }
     const int nq = pimpl_->qlist_.get_nq();
     for (int q_idx = 0; q_idx < nq; ++q_idx)
     {

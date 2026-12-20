@@ -92,6 +92,8 @@ TEST_F(DFPT_PWRunTest, DielectricAndBornAreExposed)
         nullptr, 1.0, 15.0, nullptr, 0);
     dfpt.run();
 
+    EXPECT_FALSE(dfpt.verify_response_qualification().ok);
+
     // design-phase stubs return default-constructed matrices
     ModuleBase::matrix eps = dfpt.get_dielectric_tensor();
     ModuleBase::matrix born = dfpt.get_born_charges(0);
@@ -130,6 +132,14 @@ TEST_F(DFPT_PWRunTest, DftuReservationWithProviderRejectsInit)
                 ModuleBase::matrix(), nullptr, 1.0, 15.0, &dftu, 0);
         },
         ::testing::ExitedWithCode(1), "DFT\\+U with DFPT is not supported");
+}
+
+TEST(DFPT_PWRun, CannotReportSuccessBeforeInitialization)
+{
+    ModuleDFPT::DFPT_PW driver;
+    const ModuleDFPT::DFPT_PW::ResponseResult result = driver.run_report();
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.message.find("init"), std::string::npos);
 }
 
 TEST(DFPT_PWForwarding, LinKnobsReachDataLayer)
