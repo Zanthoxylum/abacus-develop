@@ -37,64 +37,91 @@ DFPT_PW::Impl::~Impl() {}
 
 namespace
 {
-void require_input(const void *input, const char *name)
+void require_input(const void *required_ptr, const char *field_name)
 {
-    if (input == nullptr)
+    if (required_ptr == nullptr)
     {
-        const std::string message = std::string("Missing DFPT input ") + name;
+        const std::string message = std::string("Missing DFPT input ") + field_name;
         ModuleBase::WARNING_QUIT("DFPT_PW::init", message);
     }
 }
 
-bool empty_test_context(const DFPT_PW_InitContext &ctx)
+bool is_q_list_test(const DFPT_PW_InitContext &ctx)
 {
-    return ctx.pw_rho == nullptr && ctx.pw_wfc == nullptr && ctx.sf == nullptr && ctx.psi->size() == 0 &&
-           ctx.veff_r->empty() && ctx.wg->nr == 0 && ctx.wg->nc == 0 && ctx.eig->nr == 0 && ctx.eig->nc == 0 &&
-           ctx.xc == nullptr && ctx.vxc_r == nullptr && !ctx.gs_time_reversal_reduced;
+    const bool no_pw_bases = ctx.pw_rho == nullptr && ctx.pw_wfc == nullptr;
+    if (!no_pw_bases || ctx.sf != nullptr)
+    {
+        return false;
+    }
+    if (ctx.psi->size() != 0 || !ctx.veff_r->empty())
+    {
+        return false;
+    }
+    const bool empty_wg = ctx.wg->nr == 0 && ctx.wg->nc == 0;
+    const bool empty_eig = ctx.eig->nr == 0 && ctx.eig->nc == 0;
+    if (!empty_wg || !empty_eig)
+    {
+        return false;
+    }
+    const bool no_xc = ctx.xc == nullptr && ctx.vxc_r == nullptr;
+    return no_xc && !ctx.gs_time_reversal_reduced;
 }
 
-bool matches_states(const ModuleBase::matrix &values, const psi::Psi<std::complex<double>> &states)
+bool matches_states(const ModuleBase::matrix &band_matrix, int nk, int nbands)
 {
-    return values.c != nullptr && values.nr == states.get_nk() && values.nc == states.get_nbands();
+    const bool same_shape = band_matrix.nr == nk && band_matrix.nc == nbands;
+    return band_matrix.c != nullptr && same_shape;
 }
 
-void validate_ground_state(const DFPT_PW_InitContext &ctx)
+void check_gs_states(const DFPT_PW_InitContext &ctx)
 {
-    const int nk = ctx.psi->get_nk();
-    if (ctx.psi->size() == 0 || !ctx.psi->get_k_first() || nk != ctx.pw_wfc->nks || ctx.pw_wfc->npwk == nullptr ||
-        ctx.pw_wfc->npwk_max <= 0 || ctx.psi->get_nbasis() < ctx.pw_wfc->npwk_max)
+    const psi::Psi<std::complex<double>> &psi_g = *ctx.psi;
+    const ModulePW::PW_Basis_K &wfc_basis = *ctx.pw_wfc;
+    const int nk = psi_g.get_nk();
+    const int nbands = psi_g.get_nbands();
+    const bool k_first = psi_g.size() > 0 && psi_g.get_k_first();
+    const bool has_npw_by_k = nk == wfc_basis.nks && wfc_basis.npwk != nullptr;
+    const bool fits_basis = wfc_basis.npwk_max > 0 && psi_g.get_nbasis() >= wfc_basis.npwk_max;
+    if (!k_first || !has_npw_by_k || !fits_basis)
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state wavefunctions must cover the k-point basis");
     }
-    if (!matches_states(*ctx.wg, *ctx.psi) || !matches_states(*ctx.eig, *ctx.psi))
+    if (!matches_states(*ctx.wg, nk, nbands))
     {
-        ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state occupations and eigenvalues must match psi");
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state occupations must match psi in k points and bands");
+    }
+    if (!matches_states(*ctx.eig, nk, nbands))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", "Ground-state eigenvalues must match psi in k points and bands");
     }
 }
 
-void validate_local_potentials(const DFPT_PW_InitContext &ctx)
+void check_pots_r(const DFPT_PW_InitContext &ctx)
 {
     // An empty local potential is valid on a rank with no real-space planes.
     const int nrxx = ctx.pw_rho->nrxx;
-    if (ctx.pw_rho->nxyz <= 0 || nrxx < 0 || ctx.veff_r->size() != static_cast<size_t>(nrxx))
+    const bool valid_grid = ctx.pw_rho->nxyz > 0 && nrxx >= 0;
+    if (!valid_grid || ctx.veff_r->size() != static_cast<size_t>(nrxx))
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", "veff_r must match the local charge grid");
     }
-    if (ctx.vxc_r != nullptr && !ctx.vxc_r->empty() && ctx.vxc_r->size() != ctx.veff_r->size())
+    const bool has_vxc = ctx.vxc_r != nullptr && !ctx.vxc_r->empty();
+    if (has_vxc && ctx.vxc_r->size() != ctx.veff_r->size())
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", "vxc_r must be empty or match the local charge grid");
     }
 }
 } // namespace
 
-void DFPT_PW::Impl::bind_response_inputs(const DFPT_PW_InitContext &ctx)
+void DFPT_PW::Impl::bind_pw_inputs(const DFPT_PW_InitContext &ctx)
 {
     require_input(ctx.ucell, "ucell");
     require_input(ctx.psi, "psi");
     require_input(ctx.veff_r, "veff_r");
     require_input(ctx.wg, "wg");
     require_input(ctx.eig, "eig");
-    if (ctx.ucell->nat <= 0 || ctx.ucell->ntype <= 0 || ctx.ucell->atoms == nullptr)
+    const bool has_atoms = ctx.ucell->nat > 0 && ctx.ucell->ntype > 0;
+    if (!has_atoms || ctx.ucell->atoms == nullptr)
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", "DFPT requires a populated unit cell");
     }
@@ -104,10 +131,10 @@ void DFPT_PW::Impl::bind_response_inputs(const DFPT_PW_InitContext &ctx)
     sf_ = ctx.sf;
     if (wired())
     {
-        validate_ground_state(ctx);
-        validate_local_potentials(ctx);
+        check_gs_states(ctx);
+        check_pots_r(ctx);
     }
-    else if (!empty_test_context(ctx))
+    else if (!is_q_list_test(ctx))
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", "DFPT response requires pw_rho, pw_wfc and sf together");
     }

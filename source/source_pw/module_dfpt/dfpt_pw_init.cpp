@@ -119,7 +119,7 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
 {
     ModuleBase::TITLE("DFPT_PW", "init");
     ModuleBase::timer::start("DFPT_PW", "init");
-    pimpl_->bind_response_inputs(ctx);
+    pimpl_->bind_pw_inputs(ctx);
 
     UnitCell *const ucell = ctx.ucell;
     const psi::Psi<std::complex<double>> *const psi = ctx.psi;
@@ -162,12 +162,12 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
     const int nk = psi->get_nk();
     const int nbands = psi->get_nbands();
     const int npw_max = psi->get_current_ngk();
-    const bool wired = pimpl_->wired();
-    const int nrxx = wired ? ctx.pw_rho->nrxx : 0;
+    const bool has_pw_inputs = pimpl_->wired();
+    const int nrxx = has_pw_inputs ? ctx.pw_rho->nrxx : 0;
     const int nspin = 1;
     const int nat = ucell->nat;
 
-    if (wired)
+    if (has_pw_inputs)
     {
         pimpl_->pert_.init(*ucell, ctx.pw_rho, ctx.pw_wfc, *ctx.sf);
         pimpl_->init_submodules(ctx, nk, nbands, npw_max, nrxx, nspin, nat);
