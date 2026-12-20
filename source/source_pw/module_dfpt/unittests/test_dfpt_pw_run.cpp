@@ -92,7 +92,8 @@ TEST_F(DFPT_PWRunTest, DielectricAndBornAreExposed)
         nullptr, 1.0, 15.0, nullptr, 0);
     dfpt.run();
 
-    EXPECT_FALSE(dfpt.verify_response_qualification().ok);
+    const ModuleDFPT::DFPT_PW::ResponseResult publication = dfpt.verify_response_qualification();
+    EXPECT_FALSE(publication.ok);
 
     // design-phase stubs return default-constructed matrices
     ModuleBase::matrix eps = dfpt.get_dielectric_tensor();
@@ -139,7 +140,8 @@ TEST(DFPT_PWRun, CannotReportSuccessBeforeInitialization)
     ModuleDFPT::DFPT_PW driver;
     const ModuleDFPT::DFPT_PW::ResponseResult result = driver.run_report();
     EXPECT_FALSE(result.ok);
-    EXPECT_NE(result.message.find("init"), std::string::npos);
+    const size_t init_pos = result.message.find("init");
+    EXPECT_NE(init_pos, std::string::npos);
 }
 
 TEST(DFPT_PWForwarding, LinKnobsReachDataLayer)

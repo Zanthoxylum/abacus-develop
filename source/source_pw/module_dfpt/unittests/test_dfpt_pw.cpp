@@ -77,107 +77,129 @@ TEST_F(DFPTResponseTest, LotoRequiresTheCompleteCorrectedSpectrum)
 class DFPTInputTest : public DFPTResponseTest
 {
   protected:
-    std::vector<double> local_potential;
-    DFPT_PW_InitContext complete{};
+    std::vector<double> veff_r;
+    DFPT_PW_InitContext gs_ctx{};
 
     void SetUp() override
     {
         DFPTResponseTest::SetUp();
-        local_potential.resize(rho_.nrxx);
-        complete = {false, &cell_, &states_, &rho_, &wfc_, &structure_, &local_potential, &weights_, &energies_,
-            nullptr, 2.0, dfpt_test::ecutwfc, nullptr, 0, nullptr};
+        veff_r.resize(rho_.nrxx);
+        gs_ctx.ucell = &cell_;
+        gs_ctx.psi = &states_;
+        gs_ctx.pw_rho = &rho_;
+        gs_ctx.pw_wfc = &wfc_;
+        gs_ctx.sf = &structure_;
+        gs_ctx.veff_r = &veff_r;
+        gs_ctx.wg = &weights_;
+        gs_ctx.eig = &energies_;
+        gs_ctx.nelec = 2.0;
+        gs_ctx.ecutwfc = dfpt_test::ecutwfc;
     }
 
-    void expect_rejected(const DFPT_PW_InitContext &input, const char *reason)
+    void expect_rejected(const DFPT_PW_InitContext &case_ctx, const char *diagnostic)
     {
         EXPECT_EXIT(
             {
-                std::cout.rdbuf(std::cerr.rdbuf());
+                std::streambuf *error_stream = std::cerr.rdbuf();
+                std::cout.rdbuf(error_stream);
                 DFPT_PW driver;
-                driver.init(input);
+                driver.init(case_ctx);
             },
-            ::testing::ExitedWithCode(1), reason);
+            ::testing::ExitedWithCode(1), diagnostic);
     }
 };
 
 TEST_F(DFPTInputTest, RequiredObjectsMustExistBeforeCopying)
 {
-    DFPT_PW_InitContext input = complete;
-    input.ucell = nullptr;
-    expect_rejected(input, "ucell");
-    input = complete;
-    input.psi = nullptr;
-    expect_rejected(input, "psi");
-    input = complete;
-    input.veff_r = nullptr;
-    expect_rejected(input, "veff_r");
-    input = complete;
-    input.wg = nullptr;
-    expect_rejected(input, "wg");
-    input = complete;
-    input.eig = nullptr;
-    expect_rejected(input, "eig");
-    input = complete;
-    UnitCell empty;
-    input.ucell = &empty;
-    expect_rejected(input, "unit cell");
+    DFPT_PW_InitContext case_ctx = gs_ctx;
+    case_ctx.ucell = nullptr;
+    expect_rejected(case_ctx, "ucell");
+    case_ctx = gs_ctx;
+    case_ctx.psi = nullptr;
+    expect_rejected(case_ctx, "psi");
+    case_ctx = gs_ctx;
+    case_ctx.veff_r = nullptr;
+    expect_rejected(case_ctx, "veff_r");
+    case_ctx = gs_ctx;
+    case_ctx.wg = nullptr;
+    expect_rejected(case_ctx, "wg");
+    case_ctx = gs_ctx;
+    case_ctx.eig = nullptr;
+    expect_rejected(case_ctx, "eig");
+    case_ctx = gs_ctx;
+    UnitCell empty_cell;
+    case_ctx.ucell = &empty_cell;
+    expect_rejected(case_ctx, "unit cell");
 }
 
 TEST_F(DFPTInputTest, MissingBasisOrStructureFactorCannotSelectTheSkeleton)
 {
-    DFPT_PW_InitContext input = complete;
-    input.sf = nullptr;
-    expect_rejected(input, "sf");
-    input = complete;
-    input.pw_wfc = nullptr;
-    expect_rejected(input, "pw_wfc");
-    input = complete;
-    input.pw_rho = nullptr;
-    expect_rejected(input, "pw_rho");
-    input.pw_wfc = nullptr;
-    input.sf = nullptr;
-    expect_rejected(input, "pw_rho");
+    DFPT_PW_InitContext case_ctx = gs_ctx;
+    case_ctx.sf = nullptr;
+    expect_rejected(case_ctx, "sf");
+    case_ctx = gs_ctx;
+    case_ctx.pw_wfc = nullptr;
+    expect_rejected(case_ctx, "pw_wfc");
+    case_ctx = gs_ctx;
+    case_ctx.pw_rho = nullptr;
+    expect_rejected(case_ctx, "pw_rho");
+    case_ctx.pw_wfc = nullptr;
+    case_ctx.sf = nullptr;
+    expect_rejected(case_ctx, "pw_rho");
 }
 
 TEST_F(DFPTInputTest, GroundStateMustCoverTheWavefunctionBasis)
 {
-    DFPT_PW_InitContext input = complete;
-    psi::Psi<std::complex<double>> other;
-    input.psi = &other;
-    expect_rejected(input, "wavefunction");
-    other.resize(2, 2, wfc_.npwk_max);
-    expect_rejected(input, "wavefunction");
+    const int nk = states_.get_nk();
+    const int nbands = states_.get_nbands();
+    const int extra_k = nk + 1;
     const int short_basis = wfc_.npwk_max - 1;
+    const int short_bands = nbands - 1;
     ASSERT_GT(short_basis, 0);
-    other.resize(1, 2, short_basis);
-    expect_rejected(input, "wavefunction");
+    ASSERT_GT(short_bands, 0);
 
-    input = complete;
-    ModuleBase::matrix wrong(1, 1);
-    input.wg = &wrong;
-    input.eig = &wrong;
-    expect_rejected(input, "occupations");
-    input = complete;
-    ModuleBase::matrix empty;
-    input.wg = &empty;
-    expect_rejected(input, "occupations");
+    DFPT_PW_InitContext case_ctx = gs_ctx;
+    psi::Psi<std::complex<double>> bad_psi;
+    case_ctx.psi = &bad_psi;
+    expect_rejected(case_ctx, "wavefunction");
+    bad_psi.resize(extra_k, nbands, wfc_.npwk_max);
+    expect_rejected(case_ctx, "wavefunction");
+    bad_psi.resize(nk, nbands, short_basis);
+    expect_rejected(case_ctx, "wavefunction");
+
+    case_ctx = gs_ctx;
+    ModuleBase::matrix short_eig(nk, short_bands);
+    case_ctx.eig = &short_eig;
+    expect_rejected(case_ctx, "eigenvalues");
+    ModuleBase::matrix extra_k_eig(extra_k, nbands);
+    case_ctx.eig = &extra_k_eig;
+    expect_rejected(case_ctx, "eigenvalues");
+
+    case_ctx = gs_ctx;
+    ModuleBase::matrix empty_wg;
+    case_ctx.wg = &empty_wg;
+    expect_rejected(case_ctx, "occupations");
 }
 
 TEST_F(DFPTInputTest, PotentialsUseTheLocalChargeGrid)
 {
-    DFPT_PW_InitContext input = complete;
     DFPT_PW driver;
-    driver.init(input);
-    EXPECT_EQ(driver.get_nq(), 1);
-    std::vector<double> field;
-    input.vxc_r = &field;
-    DFPT_PW without_core;
-    without_core.init(input);
-    EXPECT_EQ(without_core.get_nq(), 1);
-    field.push_back(1.0);
-    expect_rejected(input, "vxc_r");
-    input = complete;
-    local_potential.pop_back();
-    expect_rejected(input, "veff_r");
+    driver.init(gs_ctx);
+    const int nq = driver.get_nq();
+    EXPECT_EQ(nq, 1);
+
+    DFPT_PW_InitContext case_ctx = gs_ctx;
+    std::vector<double> vxc_r;
+    case_ctx.vxc_r = &vxc_r;
+    DFPT_PW empty_vxc;
+    empty_vxc.init(case_ctx);
+    const int nq_empty_vxc = empty_vxc.get_nq();
+    EXPECT_EQ(nq_empty_vxc, 1);
+
+    const double vxc_ry = 1.0;
+    vxc_r.push_back(vxc_ry);
+    expect_rejected(case_ctx, "vxc_r");
+    veff_r.pop_back();
+    expect_rejected(gs_ctx, "veff_r");
 }
 } // namespace ModuleDFPT
