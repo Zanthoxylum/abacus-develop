@@ -1,7 +1,4 @@
-// Electronic (2n+1) contribution of DFPT_Phon::accumulate_electron,
-// split out of dfpt_phon.cpp: the converged-dpsi stash/restore, the
-// bare-potential cross sum and the same-atom second-order term. All
-// formulas are moved verbatim from the original body.
+// Electronic force constants from the converged displacement responses.
 
 #include "dfpt_phon.h"
 
@@ -29,90 +26,60 @@ namespace
 /// dpsi layout of one displacement: [k][band][G]
 using DpsiDisp = std::vector<std::vector<std::vector<std::complex<double>>>>;
 
-/// stash the converged dpsi of one displacement: prefer the per-displacement
-/// store of the two-pass flow; fall back to the working slots for the legacy
-/// interleaved call order
-DpsiDisp stash_dpsi(
-    DFPT_PW_Data &data,
-    int q_idx,
-    int atom_idx,
-    int dir,
-    int nk,
-    int nbands)
+/// Restore only stored bands. Unoccupied trailing bands may be absent.
+void restore_dpsi(DFPT_PW_Data &response, int q_idx, const DpsiDisp &dpsi_disp)
 {
-    DpsiDisp dpsib = data.get_dpsi_disp(atom_idx, dir);
-    if (dpsib.empty() || static_cast<int>(dpsib.size()) < nk || (nk > 0 && static_cast<int>(dpsib[0].size()) < nbands))
+    for (size_t ik = 0; ik < dpsi_disp.size(); ++ik)
     {
-        dpsib.assign(nk, std::vector<std::vector<std::complex<double>>>(nbands));
-        for (int ik = 0; ik < nk; ++ik)
+        const int k_idx = static_cast<int>(ik);
+        for (size_t ib = 0; ib < dpsi_disp[ik].size(); ++ib)
         {
-            for (int ib = 0; ib < nbands; ++ib)
-            {
-                dpsib[ik][ib] = data.get_dpsi(q_idx, ik, ib);
-            }
-        }
-    }
-    return dpsib;
-}
-
-/// restore the stashed converged dpsi after the accumulation touched the
-/// working slots (apply_dv reuses the slot of every k/band)
-void restore_dpsi(
-    DFPT_PW_Data &data,
-    int q_idx,
-    int nk,
-    int nbands,
-    const DpsiDisp &dpsib)
-{
-    for (int ik = 0; ik < nk; ++ik)
-    {
-        for (int ib = 0; ib < nbands; ++ib)
-        {
-            if (!dpsib[ik][ib].empty())
-            {
-                data.set_dpsi(q_idx, ik, ib, dpsib[ik][ib]);
-            }
+            const int band_idx = static_cast<int>(ib);
+            response.set_dpsi(q_idx, k_idx, band_idx, dpsi_disp[ik][ib]);
         }
     }
 }
 
 /// bare-potential cross sum X_ba = sum_kn wg <dpsi^b | dV^a_ext | psi>;
 /// dV^a_ext must have been built (build_dv) before this call
-std::complex<double> cross_sum(
+std::string cross_sum(
     DFPT_Pert &pert,
-    DFPT_PW_Data &data,
+    DFPT_PW_Data &response,
     int q_idx,
-    const DpsiDisp &dpsib,
-    const psi::Psi<std::complex<double>> &psi,
-    const ModuleBase::matrix &wg)
+    const DpsiDisp &dpsi_disp,
+    const psi::Psi<std::complex<double>> &psi_g,
+    const ModuleBase::matrix &wg,
+    std::complex<double> &cross)
 {
-    const int nk = psi.get_nk();
-    const int nbands = psi.get_nbands();
-    std::complex<double> cross(0.0, 0.0);
+    const int nk = psi_g.get_nk();
+    const int nbands = psi_g.get_nbands();
     for (int ik = 0; ik < nk; ++ik)
     {
-        pert.apply_dv(q_idx, ik, psi, data);
+        pert.apply_dv(q_idx, ik, psi_g, response);
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
             {
                 continue;
             }
-            const std::vector<std::complex<double>> rhs = data.get_dpsi(q_idx, ik, ib);
-            const std::vector<std::complex<double>> &sol = dpsib[ik][ib];
-            if (rhs.size() != sol.size() || sol.empty())
+            const std::vector<std::complex<double>> bare_rhs = response.get_dpsi(q_idx, ik, ib);
+            const int npw_kq = static_cast<int>(bare_rhs.size());
+            if (bare_rhs.empty() || !has_pw_band(dpsi_disp[ik], ib, npw_kq))
             {
-                continue;
+                const char *missing = bare_rhs.empty() ? "bare perturbation" : "displacement response";
+                return "k_index=" + std::to_string(ik) + " band_index=" + std::to_string(ib) +
+                       " reason=InvalidInput missing or malformed " + missing;
             }
-            std::complex<double> dot(0.0, 0.0);
-            for (size_t i = 0; i < sol.size(); ++i)
+            const std::vector<std::complex<double>> &dpsi_g = dpsi_disp[ik][ib];
+            std::complex<double> overlap(0.0, 0.0);
+            for (int ig = 0; ig < npw_kq; ++ig)
             {
-                dot += std::conj(sol[i]) * rhs[i];
+                overlap += std::conj(dpsi_g[ig]) * bare_rhs[ig];
             }
-            cross += wg(ik, ib) * dot;
+            cross += wg(ik, ib) * overlap;
         }
     }
-    return cross;
+    return {};
 }
 
 /// scatter the band-ib q-carrier chi from the k+q_eff G-shell onto the rho
@@ -155,8 +122,10 @@ void DFPT_Phon::accumulate_electron(
     const psi::Psi<std::complex<double>> &psi,
     const ModuleBase::matrix &wg,
     DFPT_PW_Data &data,
-    const std::vector<std::complex<double>> &dvxc_r)
+    const std::vector<std::complex<double>> &dvxc_r,
+    std::string &row_error)
 {
+    row_error = "reason=InvalidInput missing electronic response providers";
     ModuleBase::TITLE("DFPT_Phon", "accumulate_electron");
     ModuleBase::timer::start("DFPT_Phon", "accumulate_electron");
     if (pert_ == nullptr || pw_rho_ == nullptr || ucell_ == nullptr)
@@ -173,8 +142,15 @@ void DFPT_Phon::accumulate_electron(
     }
     const int rowb = 3 * atom_idx + dir;
 
-    // stash the converged dpsi of this displacement (apply_dv reuses the slot)
-    const DpsiDisp dpsib = stash_dpsi(data, q_idx, atom_idx, dir, psi.get_nk(), psi.get_nbands());
+    // A working slot may belong to another displacement or a bare RHS.
+    const DpsiDisp dpsi_disp = data.get_dpsi_disp(atom_idx, dir);
+    const int nk_psi = psi.get_nk();
+    if (dpsi_disp.size() != static_cast<size_t>(nk_psi))
+    {
+        row_error = "reason=InvalidInput incomplete displacement k list";
+        ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
+        return;
+    }
 
     for (int iat = 0; iat < nat; ++iat)
     {
@@ -189,7 +165,14 @@ void DFPT_Phon::accumulate_electron(
             // cross terms by the variational identity, so only the bare
             // external perturbation appears here
             pert_->build_dv(q_idx, iat, idir, data);
-            const std::complex<double> cross = cross_sum(*pert_, data, q_idx, dpsib, psi, wg);
+            std::complex<double> cross(0.0, 0.0);
+            row_error = cross_sum(*pert_, data, q_idx, dpsi_disp, psi, wg, cross);
+            if (!row_error.empty())
+            {
+                restore_dpsi(data, q_idx, dpsi_disp);
+                ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
+                return;
+            }
             const double mass_norm =
                 std::sqrt(ucell_->atoms[ucell_->iat2it[atom_idx]].mass * ucell_->atoms[ucell_->iat2it[iat]].mass);
             dynmat_accum_(rowb, cola) += cross / mass_norm;
@@ -213,7 +196,7 @@ void DFPT_Phon::accumulate_electron(
     }
 
     // restore the converged dpsi of this displacement
-    restore_dpsi(data, q_idx, psi.get_nk(), psi.get_nbands(), dpsib);
+    restore_dpsi(data, q_idx, dpsi_disp);
     ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
 }
 

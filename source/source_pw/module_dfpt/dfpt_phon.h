@@ -36,9 +36,8 @@ class DFPT_Rho;
  *        + sum_kn wg <psi_nk | d2_ab V_ext | psi_nk>   (same atom a,b only)
  * with dpsi^b the converged Sternheimer solution for displacement b and
  * dV^a_ext the BARE first-order external potential of displacement a; the
- * row D[b][*] is filled right after displacement b converges, so the dpsi
- * storage never needs a direction dimension (data-layer refactor reserved
- * for phase B).
+ * row D[b][*] uses the saved response of displacement b. The working
+ * k/band slots hold bare perturbations during the contraction.
  *
  * nlcc systems add two direct terms (QE ph.x ground truth: dynmat_nlcc
  * and dynmatcc, both absent from the wavefunction response). Kernel
@@ -89,7 +88,8 @@ class DFPT_Phon
     /// XC potential of this displacement's TOTAL density response (valence
     /// + core), computed by the caller from the analytic kernel; it gates
     /// the nlcc kernel term (empty = no nlcc). Requires a wired
-    /// DFPT_Pert (init); a null pert leaves the row untouched.
+    /// DFPT_Pert (init). A missing occupied contribution sets row_error
+    /// and the caller must stop before assembling the dynamical matrix.
     void accumulate_electron(
         int q_idx,
         int atom_idx,
@@ -97,7 +97,8 @@ class DFPT_Phon
         const psi::Psi<std::complex<double>> &psi,
         const ModuleBase::matrix &wg,
         DFPT_PW_Data &data,
-        const std::vector<std::complex<double>> &dvxc_r);
+        const std::vector<std::complex<double>> &dvxc_r,
+        std::string &row_error);
 
     void diagonalize(int q_idx, DFPT_PW_Data &data);
 
