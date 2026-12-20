@@ -23,11 +23,18 @@ void expect_rejected(
 
 TEST(DFPTValidation, OnlyOneWorldProcessCanStartResponse)
 {
-    EXPECT_STREQ(ModuleDFPT::response_layout_error(1), "");
-    const std::string error = ModuleDFPT::response_layout_error(2);
-    EXPECT_NE(error.find("one MPI process"), std::string::npos);
-    EXPECT_NE(error.find("mpiexec -n 1"), std::string::npos);
-    EXPECT_EQ(ModuleDFPT::response_layout_error(4), error);
+    constexpr int single_rank = 1;
+    constexpr int two_ranks = 2;
+    constexpr int four_ranks = 4;
+    const std::string allowed = ModuleDFPT::pw_rank_error(single_rank);
+    const std::string rejected = ModuleDFPT::pw_rank_error(two_ranks);
+    const std::string larger = ModuleDFPT::pw_rank_error(four_ranks);
+    const size_t reason = rejected.find("one MPI process");
+    const size_t remedy = rejected.find("mpiexec -n 1");
+    EXPECT_EQ(allowed, "");
+    EXPECT_NE(reason, std::string::npos);
+    EXPECT_NE(remedy, std::string::npos);
+    EXPECT_EQ(larger, rejected);
 }
 
 TEST(DFPTValidation, UnconvergedScfCannotStartResponse)

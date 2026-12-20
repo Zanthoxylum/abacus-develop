@@ -10,9 +10,10 @@
 namespace ModuleDFPT
 {
 
-const char *response_layout_error(int processes)
+const char *pw_rank_error(int world_size)
 {
-    if (processes == 1)
+    constexpr int single_rank = 1;
+    if (world_size == single_rank)
     {
         return "";
     }
