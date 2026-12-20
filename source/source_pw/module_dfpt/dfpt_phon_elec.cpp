@@ -116,17 +116,25 @@ std::complex<double> cross_sum(
 }
 
 /// The mixed (+q,-q) carrier always has ground-state k ordering.
-void transform_chi_to_r(
+void chi_to_real(
     const ModulePW::PW_Basis_K &wfc,
     int ik,
     const std::vector<std::vector<std::complex<double>>> &chi,
     int nbands,
     int ib,
-    std::vector<std::complex<double>> &x_r)
+    std::vector<std::complex<double>> &chi_slab)
 {
-    const bool valid = static_cast<int>(chi.size()) == nbands && static_cast<int>(chi[ib].size()) == wfc.npwk[ik];
-    require_fft_input(wfc, valid, "Second-order carrier does not match the ground-state k basis.");
-    wfc.recip2real(chi[ib].data(), x_r.data(), ik);
+    const bool band_ok = ib >= 0 && ib < nbands;
+    const bool batch_ok = band_ok && chi.size() == static_cast<size_t>(nbands);
+    const bool has_k = ik >= 0 && ik < wfc.nks;
+    const bool has_npw = has_k && wfc.npwk;
+    const int npw = has_npw ? wfc.npwk[ik] : 0;
+    const bool has_chi = batch_ok && npw > 0;
+    const bool chi_ok = has_chi && chi[ib].size() == static_cast<size_t>(npw);
+    check_fft(wfc, chi_ok, "Second-order carrier does not match the ground-state k basis.");
+    const std::complex<double> *chi_g = chi[ib].data();
+    std::complex<double> *chi_r = chi_slab.data();
+    wfc.recip2real(chi_g, chi_r, ik);
 }
 
 } // namespace
@@ -142,11 +150,15 @@ void DFPT_Phon::accumulate_electron(
 {
     ModuleBase::TITLE("DFPT_Phon", "accumulate_electron");
     ModuleBase::timer::start("DFPT_Phon", "accumulate_electron");
-    if (pert_ == nullptr || pw_rho_ == nullptr || ucell_ == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
-        return;
-    }
+    const ModulePW::PW_Basis_K *pw_wfc = pert_ ? pert_->get_pw_wfc() : nullptr;
+    check_pw_grids(pw_wfc, pw_rho_);
+    const bool same_grid = pw_rho_ == pert_->get_pw_rho();
+    const bool cell_ok = ucell_ && same_grid;
+    check_fft(*pw_wfc, cell_ok, "Missing cell or incompatible second-order charge grid.");
+    const int nk = psi.get_nk();
+    const int nbands = psi.get_nbands();
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc, nk, nbands, nbasis, wg);
     const int nat = ucell_->nat;
     const int nat3 = 3 * nat;
     if (accum_q_ != q_idx || dynmat_accum_.nr != nat3)
@@ -430,18 +442,16 @@ void DFPT_Phon::accum_d2_same_atom(
     // The two displacements carry opposite momenta, so even at finite
     // external q the same-atom term couples states at the same k.
     const ModulePW::PW_Basis_K &wfc = *pert_->get_pw_wfc();
-    const bool valid = nk == wfc.nks && psi.get_nbasis() >= wfc.npwk_max && wg.nr >= nk && wg.nc >= nbands &&
-                       pw_rho_ == pert_->get_pw_rho();
-    require_fft_batch(wfc, nbands, valid, "Incompatible same-atom wavefunctions, weights or charge grid.");
-    const ModuleBase::Vector3<double> q_eff_cart(0.0, 0.0, 0.0);
+    const ModuleBase::Vector3<double> q_eff_cart;
     std::vector<std::complex<double>> dv2_r;
     pert_->d2vloc_r(atom_idx, idir, dir, dv2_r);
-    const bool slab_ok = static_cast<int>(dv2_r.size()) == pw_rho_->nrxx;
-    require_fft_input(wfc, slab_ok, "Second-order local potential does not match the FFT slab.");
+    const int nrxx = pw_rho_->nrxx;
+    const bool slab_ok = nrxx >= 0 && dv2_r.size() == static_cast<size_t>(nrxx);
+    check_fft(wfc, slab_ok, "Second-order local potential does not match the FFT slab.");
     std::vector<std::vector<std::complex<double>>> chi;
     std::complex<double> d2sum(0.0, 0.0);
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> x_r(pw_rho_->nrxx);
+    std::vector<std::complex<double>> chi_r(pw_rho_->nrxx);
     for (int ik = 0; ik < nk; ++ik)
     {
         pert_->apply_d2vnl(atom_idx, idir, dir, q_eff_cart, psi, ik, chi);
@@ -451,13 +461,15 @@ void DFPT_Phon::accum_d2_same_atom(
             {
                 continue;
             }
-            transform_chi_to_r(wfc, ik, chi, nbands, ib, x_r);
-            const std::complex<double> *wave = &psi(ik, ib, 0);
-            wfc.recip2real(wave, u_r.data(), ik);
+            chi_to_real(wfc, ik, chi, nbands, ib, chi_r);
+            constexpr int first_g = 0;
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            std::complex<double> *psi_r = u_r.data();
+            wfc.recip2real(psi_g, psi_r, ik);
             std::complex<double> expect(0.0, 0.0);
             for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
             {
-                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * x_r[ir];
+                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * chi_r[ir];
             }
             d2sum += wg(ik, ib) * expect / static_cast<double>(pw_rho_->nxyz);
         }

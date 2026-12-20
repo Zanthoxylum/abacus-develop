@@ -1,6 +1,7 @@
 #ifndef DFPT_KQ_BASIS_H
 #define DFPT_KQ_BASIS_H
 
+#include "source_base/matrix.h"
 #include "source_base/vector3.h"
 
 #include <complex>
@@ -15,15 +16,20 @@ class PW_Basis_K;
 namespace ModuleDFPT
 {
 
-/// Reject a bad local FFT input on every rank before any rank enters the transform.
-void require_fft_input(const ModulePW::PW_Basis &grid, bool valid, const char *message);
+/// Check a local prerequisite collectively before entering a response FFT.
+void check_fft(const ModulePW::PW_Basis &grid, bool local_ok, const char *message);
 
-/// All ranks must enter the same k and band loops, even with an empty real-space slab.
-void require_fft_batch(
+/// Both bases share a pool and a real-space slab, but may distribute G differently.
+void check_pw_grids(const ModulePW::PW_Basis_K *wfc, const ModulePW::PW_Basis *rho);
+
+/// All ranks must execute the same k and band loops, including empty real-space slabs.
+void check_fft_batch(const ModulePW::PW_Basis_K &wfc, int nbands);
+void check_occ_fft(
     const ModulePW::PW_Basis_K &wfc,
-    int bands,
-    bool valid,
-    const char *message);
+    int nk,
+    int nbands,
+    int nbasis,
+    const ModuleBase::matrix &wg);
 
 /**
  * @brief Local plane waves of a first-order response at k+q.
@@ -56,8 +62,8 @@ class DFPT_KQ_Basis
     void clear();
 
     /// Transform the periodic part between the local k+q list and the shared real-space slab.
-    void recip2real(const std::complex<double> *coefficients, std::complex<double> *values) const;
-    void real2recip(const std::complex<double> *values, std::complex<double> *coefficients, bool add) const;
+    void recip2real(const std::complex<double> *field_g, std::complex<double> *field_r) const;
+    void real2recip(const std::complex<double> *field_r, std::complex<double> *field_g, bool add_to_g) const;
 
     bool is_valid() const { return pw_wfc_ != nullptr; }
     ///< number of k+q plane waves on this processor

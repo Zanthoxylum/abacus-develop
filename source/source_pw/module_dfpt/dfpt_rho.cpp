@@ -67,12 +67,16 @@ void DFPT_Rho::add_band_(
     const DFPT_KQ_Basis &kq,
     std::vector<std::complex<double>> &a_r)
 {
-    const bool valid = static_cast<int>(dpsi.size()) == kq.get_npwk();
-    require_fft_input(*pw_wfc_, valid, "Occupied response does not match the local k+q basis.");
+    const int npwk = kq.get_npwk();
+    const bool dpsi_ok = npwk > 0 && dpsi.size() == static_cast<size_t>(npwk);
+    check_fft(*pw_wfc_, dpsi_ok, "Occupied response does not match the local k+q basis.");
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
     std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    pw_wfc_->recip2real(c_ptr, u_r.data(), ik);
-    kq.recip2real(dpsi.data(), d_r.data());
+    std::complex<double> *psi_r = u_r.data();
+    std::complex<double> *dpsi_r = d_r.data();
+    const std::complex<double> *dpsi_g = dpsi.data();
+    pw_wfc_->recip2real(c_ptr, psi_r, ik);
+    kq.recip2real(dpsi_g, dpsi_r);
     // same normalization as the GS density accumulation
     // (elecstate_pw.cpp rhoBandK: w1 = wg / omega), including the
     // spin factor 2: QE incdrhoscf uses wgt = 2 * weight / omega
@@ -126,15 +130,15 @@ void DFPT_Rho::zero_neg_q_(const ModuleBase::Vector3<double> &q_frac, std::vecto
     // charge conservation: the Delta = -q harmonic (G+q = 0 component of the
     // response density) must vanish whenever -q falls on a reciprocal
     // lattice vector; for a generic q inside the cell this never triggers
-    const double mr[3] = {-std::round(q_frac.x), -std::round(q_frac.y), -std::round(q_frac.z)};
-    const ModuleBase::Vector3<double> nearest(mr[0], mr[1], mr[2]);
-    const ModuleBase::Vector3<double> residual = q_frac + nearest;
-    if (is_gamma_q(residual))
+    const double minus_q_hkl[3] = {-std::round(q_frac.x), -std::round(q_frac.y), -std::round(q_frac.z)};
+    const ModuleBase::Vector3<double> nearest_g(minus_q_hkl[0], minus_q_hkl[1], minus_q_hkl[2]);
+    const ModuleBase::Vector3<double> q_residual = q_frac + nearest_g;
+    if (is_gamma_q(q_residual))
     {
         // locate the rho-grid G equal to -q through its FFT cell
-        const int cix = (static_cast<int>(mr[0]) % pw_rho_->nx + pw_rho_->nx) % pw_rho_->nx;
-        const int ciy = (static_cast<int>(mr[1]) % pw_rho_->ny + pw_rho_->ny) % pw_rho_->ny;
-        const int ciz = (static_cast<int>(mr[2]) % pw_rho_->nz + pw_rho_->nz) % pw_rho_->nz;
+        const int cix = (static_cast<int>(minus_q_hkl[0]) % pw_rho_->nx + pw_rho_->nx) % pw_rho_->nx;
+        const int ciy = (static_cast<int>(minus_q_hkl[1]) % pw_rho_->ny + pw_rho_->ny) % pw_rho_->ny;
+        const int ciz = (static_cast<int>(minus_q_hkl[2]) % pw_rho_->nz + pw_rho_->nz) % pw_rho_->nz;
         for (int ig = 0; ig < pw_rho_->npw; ++ig)
         {
             const int isz = pw_rho_->ig2isz[ig];
@@ -160,19 +164,13 @@ void DFPT_Rho::compute_drho(
 {
     ModuleBase::TITLE("DFPT_Rho", "compute_drho");
     ModuleBase::timer::start("DFPT_Rho", "compute_drho");
-    if (pw_rho_ == nullptr || pw_wfc_ == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_Rho", "compute_drho");
-        return;
-    }
-    if (nspin_ != 1)
-    {
-        ModuleBase::WARNING_QUIT("DFPT_Rho", "only nspin = 1 is supported in the design phase");
-    }
+    check_pw_grids(pw_wfc_, pw_rho_);
+    const bool nonmagnetic = nspin_ == 1;
+    check_fft(*pw_wfc_, nonmagnetic, "Only nspin = 1 is supported in the design phase.");
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
-    const bool valid = nk == pw_wfc_->nks && psi.get_nbasis() >= pw_wfc_->npwk_max && wg.nr >= nk && wg.nc >= nbands;
-    require_fft_batch(*pw_wfc_, nbands, valid, "Incompatible density wavefunctions or weights.");
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc_, nk, nbands, nbasis, wg);
     const ModuleBase::Vector3<double> q_frac = data.get_qvec(q_idx);
     const ModuleBase::Vector3<double> q_cart = q_frac * recip_matrix_;
 
@@ -189,7 +187,9 @@ void DFPT_Rho::compute_drho(
             }
             const double w = wg(ik, ib);
             const std::vector<std::complex<double>> dpsi = data.get_dpsi(q_idx, ik, ib);
-            add_band_(ik, ib, w, &psi(ik, ib, 0), dpsi, kq, a_r);
+            constexpr int first_g = 0;
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            add_band_(ik, ib, w, psi_g, dpsi, kq, a_r);
         }
     }
 

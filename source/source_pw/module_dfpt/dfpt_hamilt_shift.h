@@ -61,7 +61,7 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     /// reads it for the kinetic preconditioner)
     const DFPT_KQ_Basis &basis() const { return kq_; }
 
-    void apply(const std::complex<double> *x, std::complex<double> *y) const override;
+    void apply(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const override;
 
     /// debug: <x|T + Vnl|x> without the veff convolution (design-phase
     /// validation diagnostics)
@@ -89,7 +89,7 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     std::vector<std::vector<std::vector<std::complex<double>>>> vkb_cache_;
 
     ///< apply-time scratch (apply is const)
-    mutable std::vector<std::complex<double>> x_r_;
+    mutable std::vector<std::complex<double>> psi_work_r_;
     mutable std::vector<std::complex<double>> becp_;
     mutable std::vector<std::complex<double>> dbecp_;
 

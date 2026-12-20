@@ -80,7 +80,10 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
     // projection INSIDE the SCF map. Wavefunctions keep their GS gauge;
     // their bilinear observables are star-completed before ASR below.
     const ModuleBase::Vector3<double> q_frac = data_.get_qvec(q_idx);
-    const bool orbit_mode = is_gamma_q(q_frac) && ModuleSymmetry::Symmetry::symm_flag == 1 && ucell_->symm.nrotk > 1;
+    const bool at_gamma = is_gamma_q(q_frac);
+    const bool use_symm = ModuleSymmetry::Symmetry::symm_flag == 1;
+    const bool has_rotations = use_symm && ucell_->symm.nrotk > 1;
+    const bool orbit_mode = at_gamma && has_rotations;
     double worst = 0.0;
     if (orbit_mode)
     {
@@ -333,15 +336,19 @@ void DFPT_PW::Impl::run_assemble(int q_idx)
 {
     phon_.assemble(q_idx, data_);
     const ModuleBase::Vector3<double> q_frac = data_.get_qvec(q_idx);
-    const bool spatial_completion = wired() && ModuleSymmetry::Symmetry::symm_flag == 1 && ucell_->symm.nrotk > 1;
-    if (wired() && is_gamma_q(q_frac) && (spatial_completion || gs_time_reversal_reduced_))
+    const bool use_symm = ModuleSymmetry::Symmetry::symm_flag == 1;
+    const bool wired_gamma = wired() && is_gamma_q(q_frac);
+    const bool use_rotations = wired_gamma && use_symm;
+    const bool complete_star = use_rotations && ucell_->symm.nrotk > 1;
+    const bool complete_tr = wired_gamma && gs_time_reversal_reduced_;
+    if (complete_star || complete_tr)
     {
         // Complete the IBZ bilinears with the same mode action used by
         // the SCF projector, before ASR or LO-TO changes the physical
         // matrix. No arbitrary phases or degenerate-band rotations of
         // different k-point wavefunctions enter this contraction.
         std::vector<ModeOpImage> completion_ops = orbit_ops_;
-        if (!spatial_completion)
+        if (!complete_star)
         {
             // C1/TR-only sampling omits -k even though no spatial
             // projection is needed. The Gamma density and E-field

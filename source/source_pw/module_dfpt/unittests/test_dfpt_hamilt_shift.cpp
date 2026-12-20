@@ -12,6 +12,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace
@@ -21,11 +22,24 @@ using Vector = ModuleBase::Vector3<double>;
 using Field = std::vector<Complex>;
 using Domain = ModuleBase::CommunicationDomain;
 
-constexpr double wave_cutoff = 4.125;
+constexpr double wave_cutoff = 4.125; // Ry, with a cubic cell of side 2 pi bohr
 constexpr double charge_cutoff = 4 * wave_cutoff;
 constexpr double tolerance = 2.0e-12;
-const Vector gamma(0, 0, 0);
-const Vector mode(-1, 1, -1);
+constexpr int single_rank = 1;
+constexpr int one_owner = 1;
+constexpr int one_k = 1;
+constexpr int two_k = 2;
+constexpr int one_plane = 1;
+constexpr int even_nz = 12;
+constexpr int uneven_nz = 9;
+constexpr double v_mean = 0.7; // Potential components in Ry
+constexpr double v_cos = 0.6;
+constexpr double v_sin = 0.4;
+const Vector shifted_k(0.25, -0.125, 0.375);
+// Independent normalized Fourier coefficient (v_cos - i v_sin) / 2 in Ry.
+const Complex v_mode(0.3, -0.2);
+const Vector gamma;
+const Vector g_mode(-1, 1, -1);
 
 int signed_index(int i, int n) { return i > n / 2 ? i - n : i; }
 
@@ -38,22 +52,27 @@ void check_sphere(
     const Vector &k,
     double cutoff)
 {
-    std::vector<int> owners(grid.nxyz, 0);
+    std::vector<int> owners(grid.nxyz);
     for (const Vector &g : vectors)
     {
         const int x = (static_cast<int>(g.x) + grid.nx) % grid.nx;
         const int y = (static_cast<int>(g.y) + grid.ny) % grid.ny;
         const int z = (static_cast<int>(g.z) + grid.nz) % grid.nz;
         const int index = (x * grid.ny + y) * grid.nz + z;
-        if (index >= 0 && index < grid.nxyz)
+        const bool valid = index >= 0 && index < grid.nxyz;
+        if (valid)
         {
             ++owners[index];
         }
-        EXPECT_EQ(g.x, signed_index(x, grid.nx));
-        EXPECT_EQ(g.y, signed_index(y, grid.ny));
-        EXPECT_EQ(g.z, signed_index(z, grid.nz));
+        const int gx = signed_index(x, grid.nx);
+        const int gy = signed_index(y, grid.ny);
+        const int gz = signed_index(z, grid.nz);
+        EXPECT_EQ(g.x, gx);
+        EXPECT_EQ(g.y, gy);
+        EXPECT_EQ(g.z, gz);
     }
-    pool.sum(owners.data(), grid.nxyz);
+    int *counts = owners.data();
+    pool.sum(counts, grid.nxyz);
     for (int i = 0; i < grid.nxyz; ++i)
     {
         const int xy = i / grid.nz;
@@ -72,10 +91,12 @@ void check_sphere(
 
 void check_field(const Field &actual, const Field &expected)
 {
-    for (size_t i = 0; i < expected.size(); ++i)
+    const size_t n = expected.size();
+    for (size_t i = 0; i < n; ++i)
     {
         const Complex delta = actual[i] - expected[i];
-        EXPECT_LE(std::abs(delta), tolerance) << "local index " << i;
+        const double error = std::abs(delta);
+        EXPECT_LE(error, tolerance) << "local index " << i;
     }
 }
 
@@ -83,23 +104,19 @@ void check_field(const Field &actual, const Field &expected)
 // transform. No electronic Bloch phase enters the periodic part.
 Field coefficients(const std::vector<Vector> &vectors, Complex constant, Complex harmonic)
 {
-    Field result(vectors.size());
-    for (size_t i = 0; i < vectors.size(); ++i)
+    Field field_g;
+    for (const Vector &g : vectors)
     {
-        if (vectors[i] == gamma)
-        {
-            result[i] = constant;
-        }
-        if (vectors[i] == mode)
-        {
-            result[i] = harmonic;
-        }
+        const Complex mean = g == gamma ? constant : Complex();
+        const Complex amplitude = g == g_mode ? harmonic : mean;
+        field_g.push_back(amplitude);
     }
-    return result;
+    return field_g;
 }
 
 Field local_phase(const ModulePW::PW_Basis &grid)
 {
+    constexpr double unit_modulus = 1.0;
     Field phase(grid.nrxx);
     for (int i = 0; i < grid.nrxx; ++i)
     {
@@ -108,13 +125,13 @@ Field local_phase(const ModulePW::PW_Basis &grid)
         const double y = static_cast<double>(xy % grid.ny) / grid.ny;
         const double z = static_cast<double>(grid.startz_current + i % grid.nplane) / grid.nz;
         const Vector r(x, y, z);
-        const double angle = ModuleBase::TWO_PI * (mode * r);
-        phase[i] = std::polar(1.0, angle);
+        const double angle = ModuleBase::TWO_PI * (g_mode * r);
+        phase[i] = std::polar(unit_modulus, angle);
     }
     return phase;
 }
 
-void check_transforms(
+void check_pw_fft(
     const Domain &pool,
     ModulePW::PW_Basis &rho,
     ModulePW::PW_Basis_K &wfc,
@@ -124,16 +141,16 @@ void check_transforms(
     const Field &phase,
     Complex constant)
 {
+    const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
+    const std::vector<Vector> &wave_g = basis.get_gcar_all();
     const Complex harmonic(0.25, 0.5);
     const Field charge = coefficients(density_g, constant, harmonic);
-    const std::vector<Vector> &wave_g = op.basis().get_gcar_all();
     const Field wave = coefficients(wave_g, constant, harmonic);
-    if (constant == Complex())
-    {
-        // Every rank participates, including ranks with all-zero local input.
-        const int active = std::count(wave.begin(), wave.end(), harmonic);
-        EXPECT_EQ(pool.sum(active), 1);
-    }
+    const Field::const_iterator first = wave.begin();
+    const Field::const_iterator last = wave.end();
+    const int local_modes = static_cast<int>(std::count(first, last, harmonic));
+    const int mode_owners = pool.sum(local_modes);
+    EXPECT_EQ(mode_owners, one_owner);
 
     Field reference(rho.nrxx);
     for (int i = 0; i < rho.nrxx; ++i)
@@ -142,81 +159,97 @@ void check_transforms(
     }
     Field values(rho.nrxx);
     Field charge_out(rho.npw);
-    Field wave_out(wave.size());
-    rho.recip2real(charge.data(), values.data());
+    const size_t npw = wave.size();
+    Field wave_out(npw);
+    const Complex *rho_g = charge.data();
+    const Complex *psi_g = wave.data();
+    Complex *real_grid = values.data();
+    Complex *exact_grid = reference.data();
+    Complex *rho_back = charge_out.data();
+    Complex *psi_back = wave_out.data();
+    rho.recip2real(rho_g, real_grid);
     check_field(values, reference);
-    rho.real2recip(values.data(), charge_out.data());
+    rho.real2recip(real_grid, rho_back);
     check_field(charge_out, charge);
-    wfc.recip2real(wave.data(), values.data(), ik);
+    wfc.recip2real(psi_g, real_grid, ik);
     check_field(values, reference);
-    wfc.real2recip(values.data(), wave_out.data(), ik);
+    wfc.real2recip(real_grid, psi_back, ik);
     check_field(wave_out, wave);
-    rho.real2recip(reference.data(), charge_out.data());
+    rho.real2recip(exact_grid, rho_back);
     check_field(charge_out, charge);
-    wfc.real2recip(reference.data(), wave_out.data(), ik);
+    wfc.real2recip(exact_grid, psi_back, ik);
     check_field(wave_out, wave);
 
-    // V = 0.7 + 0.6 cos(theta) + 0.4 sin(theta). Only the two occupied
-    // Fourier modes contribute to the expectation value of this convolution.
-    const Complex coupling(0.3, -0.2);
-    const Complex cross = std::conj(harmonic) * coupling * constant;
-    const double expected = 0.7 * (std::norm(constant) + std::norm(harmonic)) + 2.0 * cross.real();
-    double value = op.debug_v_wfc(wave);
-    pool.sum(&value, 1);
-    EXPECT_NEAR(value, expected, tolerance);
+    const Complex cross = std::conj(harmonic) * v_mode * constant;
+    const double exact_v = v_mean * (std::norm(constant) + std::norm(harmonic)) + 2.0 * cross.real();
+    double v_expect = op.debug_v_wfc(wave);
+    constexpr int scalar_count = 1;
+    pool.sum(&v_expect, scalar_count);
+    EXPECT_NEAR(v_expect, exact_v, tolerance);
     if (constant == Complex())
     {
-        // Only one rank owns the input harmonic. Its coupling to G=0
-        // must reach the owner of the constant mode through apply as well.
-        op.apply(wave.data(), wave_out.data());
-        for (size_t i = 0; i < wave_g.size(); ++i)
+        // The harmonic must reach the owner of G=0 even on an all-zero local input.
+        op.apply(psi_g, psi_back);
+        const Complex v_minus = std::conj(v_mode);
+        for (size_t ig = 0; ig < npw; ++ig)
         {
-            if (wave_g[i] == gamma)
+            if (wave_g[ig] == gamma)
             {
-                const Complex error = wave_out[i] - std::conj(coupling) * harmonic;
-                EXPECT_LE(std::abs(error), tolerance);
+                const Complex delta = wave_out[ig] - v_minus * harmonic;
+                const double error = std::abs(delta);
+                EXPECT_LE(error, tolerance);
             }
         }
     }
 }
 
-// A dense wave truncated to the k sphere. The off-diagonal convolution
-// samples G +/- mode even when another rank owns those coefficients.
-Complex amplitude(const Vector &g, const Vector &k)
+// An independent dense wave truncated to the k sphere.
+Complex psi_mode(const Vector &g, const Vector &k)
 {
     const Vector gk = g + k;
     if (gk.norm2() > wave_cutoff)
     {
         return Complex();
     }
-    const double arg = g.x + 1.7 * g.y + 2.3 * g.z;
-    const double twice = 2.0 * arg;
-    const double real = 0.12 * std::sin(arg);
-    const double imag = 0.17 * std::cos(twice);
-    return Complex(real, imag);
+    const Vector phase_step(1.0, 1.7, 2.3);
+    const double angle = g * phase_step;
+    const double twice = 2.0 * angle;
+    const double psi_re = 0.12 * std::sin(angle);
+    const double psi_im = 0.17 * std::cos(twice);
+    return Complex(psi_re, psi_im);
 }
 
-void check_apply(ModuleDFPT::DFPT_HamiltShift &op, const Vector &k)
+Field shifted_psi(const ModuleDFPT::DFPT_HamiltShift &op, const Field &psi_g)
 {
-    const double shift = 0.37;
-    const Complex coupling(0.3, -0.2);
-    const int n = op.dimension();
-    Field input(n);
-    Field expected(n);
-    Field actual(n);
-    for (int i = 0; i < n; ++i)
+    Field hpsi_g = psi_g;
+    const Complex *psi_ptr = psi_g.data();
+    Complex *hpsi_ptr = hpsi_g.data();
+    op.apply(psi_ptr, hpsi_ptr);
+    return hpsi_g;
+}
+
+// Analytic convolution includes G +/- g_mode across rank boundaries.
+void check_hpsi(ModuleDFPT::DFPT_HamiltShift &op, const Vector &k)
+{
+    constexpr double shift_ry = 0.37;
+    const Complex v_minus = std::conj(v_mode);
+    const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
+    const int npw = op.dimension();
+    Field psi_g(npw);
+    Field exact_hpsi(npw);
+    for (int ig = 0; ig < npw; ++ig)
     {
-        const Vector g = op.basis().get_gcar(i);
+        const Vector g = basis.get_gcar(ig);
         const Vector gk = g + k;
-        const Vector minus = g - mode;
-        const Vector plus = g + mode;
-        input[i] = amplitude(g, k);
-        expected[i] = (gk.norm2() - shift + 0.7) * input[i] + coupling * amplitude(minus, k) +
-                      std::conj(coupling) * amplitude(plus, k);
+        const Vector minus = g - g_mode;
+        const Vector plus = g + g_mode;
+        psi_g[ig] = psi_mode(g, k);
+        exact_hpsi[ig] =
+            (gk.norm2() - shift_ry + v_mean) * psi_g[ig] + v_mode * psi_mode(minus, k) + v_minus * psi_mode(plus, k);
     }
-    op.set_shift(shift);
-    op.apply(input.data(), actual.data());
-    check_field(actual, expected);
+    op.set_shift(shift_ry);
+    const Field hpsi_g = shifted_psi(op, psi_g);
+    check_field(hpsi_g, exact_hpsi);
 }
 
 bool failed_in_pool(const Domain &pool)
@@ -225,39 +258,60 @@ bool failed_in_pool(const Domain &pool)
     return pool.max(failed) != 0;
 }
 
-void check_layout(int nz, int nk, int block_z)
+void init_fft(
+    const Domain &pool,
+    ModulePW::PW_Basis &rho,
+    ModulePW::PW_Basis_K &wfc,
+    const ModuleBase::Matrix3 &cell,
+    int grid_xy,
+    int nz,
+    int nk,
+    const Vector *kpoints)
+{
+    constexpr bool gamma_only = false;
+    const int ranks = pool.size();
+    const int rank = pool.rank();
+    rho.initmpi(ranks, rank, POOL_WORLD);
+    rho.initgrids(ModuleBase::TWO_PI, cell, grid_xy, grid_xy, nz);
+    rho.initparameters(gamma_only, charge_cutoff);
+    rho.setuptransform();
+    rho.collect_local_pw();
+    wfc.initmpi(ranks, rank, POOL_WORLD);
+    wfc.initgrids(ModuleBase::TWO_PI, cell, rho.nx, rho.ny, rho.nz);
+    wfc.initparameters(gamma_only, wave_cutoff, nk, kpoints);
+    wfc.setuptransform();
+    wfc.collect_local_pw();
+}
+
+void check_pw_slabs(int nz, int nk, int block_z)
 {
     Domain pool;
     pool.initialize(POOL_WORLD);
     const int ranks = pool.size();
     const int rank = pool.rank();
-    const char *requested = std::getenv("DFPT_TEST_RANKS");
-    const int expected = requested == nullptr ? 1 : std::atoi(requested);
-    EXPECT_EQ(ranks, expected);
-    EXPECT_EQ(ranks, ModuleBase::world_comm_domain().size());
     SCOPED_TRACE(rank);
-    if (failed_in_pool(pool))
+    const Domain world = ModuleBase::world_comm_domain();
+    const int world_size = world.size();
+    EXPECT_EQ(ranks, world_size);
+    const char *requested = std::getenv("DFPT_TEST_RANKS");
+    if (requested != nullptr)
     {
-        return;
+        const std::string actual = std::to_string(ranks);
+        EXPECT_EQ(actual, requested) << "DFPT_TEST_RANKS must match the MPI pool size";
     }
+    const bool wrong_pool = failed_in_pool(pool);
+    ASSERT_FALSE(wrong_pool);
 
+    constexpr int grid_xy = 10;
+    constexpr int block_xy = 1;
     const ModuleBase::Matrix3 cell;
     ModulePW::PW_Basis_Big density("cpu", "double");
     ModulePW::PW_Basis_K_Big wfc("cpu", "double");
-    density.setbxyz(1, 1, block_z);
-    wfc.setbxyz(1, 1, block_z);
+    density.setbxyz(block_xy, block_xy, block_z);
+    wfc.setbxyz(block_xy, block_xy, block_z);
     ModulePW::PW_Basis &rho = density;
-    rho.initmpi(ranks, rank, POOL_WORLD);
-    rho.initgrids(ModuleBase::TWO_PI, cell, 10, 10, nz);
-    rho.initparameters(false, charge_cutoff);
-    rho.setuptransform();
-    rho.collect_local_pw();
-    const Vector kpoints[] = {gamma, Vector(0.25, -0.125, 0.375)};
-    wfc.initmpi(ranks, rank, POOL_WORLD);
-    wfc.initgrids(ModuleBase::TWO_PI, cell, rho.nx, rho.ny, rho.nz);
-    wfc.initparameters(false, wave_cutoff, nk, kpoints);
-    wfc.setuptransform();
-    wfc.collect_local_pw();
+    const Vector kpoints[] = {gamma, shifted_k};
+    init_fft(pool, rho, wfc, cell, grid_xy, nz, nk, kpoints);
 
     EXPECT_DOUBLE_EQ(rho.ggecut, charge_cutoff);
     EXPECT_DOUBLE_EQ(wfc.gk_ecut, wave_cutoff);
@@ -279,19 +333,16 @@ void check_layout(int nz, int nk, int block_z)
     const int end = rho.startz_current + rho.nplane;
     EXPECT_GE(rho.startz_current, 0);
     EXPECT_LE(end, nz);
-    if (failed_in_pool(pool))
-    {
-        return;
-    }
+    const bool bad_slabs = failed_in_pool(pool);
+    ASSERT_FALSE(bad_slabs);
     std::vector<int> planes(nz);
-    for (int z = rho.startz_current; z < end; ++z)
-    {
-        ++planes[z];
-    }
-    pool.sum(planes.data(), nz);
+    int *plane_counts = planes.data();
+    int *first_plane = plane_counts + rho.startz_current;
+    std::fill_n(first_plane, rho.nplane, one_owner);
+    pool.sum(plane_counts, nz);
     for (const int count : planes)
     {
-        EXPECT_EQ(count, 1);
+        EXPECT_EQ(count, one_owner);
     }
 
     Vector *const density_end = rho.gcar + rho.npw;
@@ -301,7 +352,7 @@ void check_layout(int nz, int nk, int block_z)
     std::vector<double> potential(rho.nrxx);
     for (int i = 0; i < rho.nrxx; ++i)
     {
-        potential[i] = 0.7 + 0.6 * phase[i].real() + 0.4 * phase[i].imag();
+        potential[i] = v_mean + v_cos * phase[i].real() + v_sin * phase[i].imag();
     }
     UnitCell empty;
     empty.nat = 0;
@@ -314,21 +365,25 @@ void check_layout(int nz, int nk, int block_z)
         SCOPED_TRACE(ik);
         op.set_context(gamma, ik);
         const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
-        EXPECT_EQ(op.dimension(), wfc.npwk[ik]);
-        EXPECT_GT(op.dimension(), 0);
-        if (failed_in_pool(pool))
-        {
-            return;
-        }
-        check_sphere(pool, wfc, basis.get_gcar_all(), kpoints[ik], wave_cutoff);
-        for (int ig = 0; ig < op.dimension(); ++ig)
+        const int npw = op.dimension();
+        EXPECT_EQ(npw, wfc.npwk[ik]);
+        EXPECT_GT(npw, 0);
+        const bool bad_sphere = failed_in_pool(pool);
+        ASSERT_FALSE(bad_sphere);
+        const std::vector<Vector> &wave_g = basis.get_gcar_all();
+        check_sphere(pool, wfc, wave_g, kpoints[ik], wave_cutoff);
+        for (int ig = 0; ig < npw; ++ig)
         {
             const Vector g = basis.get_gcar(ig);
-            EXPECT_EQ(g, wfc.getgcar(ik, ig));
+            const Vector wave_vec = wfc.getgcar(ik, ig);
+            EXPECT_EQ(g, wave_vec);
             const Vector gk = g + kpoints[ik];
-            EXPECT_DOUBLE_EQ(basis.get_gk2(ig), gk.norm2());
+            const double kinetic = basis.get_gk2(ig);
+            const double expected = gk.norm2();
+            EXPECT_DOUBLE_EQ(kinetic, expected);
             const int irho = basis.get_ig_rho(ig);
-            if (irho >= 0 && irho < rho.npw)
+            const bool local = irho >= 0 && irho < rho.npw;
+            if (local)
             {
                 EXPECT_EQ(g, rho.gcar[irho]);
             }
@@ -339,79 +394,84 @@ void check_layout(int nz, int nk, int block_z)
                 const int iy = (static_cast<int>(g.y) + rho.ny) % rho.ny;
                 const int owner = rho.fftixy2ip[ix * rho.fftny + iy];
                 EXPECT_GE(owner, 0);
+                EXPECT_LT(owner, ranks);
                 EXPECT_NE(owner, rank);
                 ++remote;
             }
         }
-        if (failed_in_pool(pool))
-        {
-            return;
-        }
-        check_apply(op, kpoints[ik]);
-        const Complex zero(0, 0);
-        check_transforms(pool, rho, wfc, op, ik, density_g, phase, zero);
+        const bool bad_owners = failed_in_pool(pool);
+        ASSERT_FALSE(bad_owners);
+        check_hpsi(op, kpoints[ik]);
+        const Complex zero;
+        check_pw_fft(pool, rho, wfc, op, ik, density_g, phase, zero);
         const Complex offset(0.75, -0.5);
-        check_transforms(pool, rho, wfc, op, ik, density_g, phase, offset);
+        check_pw_fft(pool, rho, wfc, op, ik, density_g, phase, offset);
     }
-    const int different_owners = pool.sum(remote);
-    EXPECT_EQ(different_owners > 0, ranks > 1);
+    // The scheduled multi-rank meshes must exercise cross-rank G ownership.
+    const int n_remote_g = pool.sum(remote);
+    if (ranks == single_rank)
+    {
+        EXPECT_EQ(n_remote_g, 0);
+    }
+    else if (requested != nullptr)
+    {
+        EXPECT_GT(n_remote_g, 0);
+    }
 }
 
 TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
 {
-    // A shifted sphere still requires a single rank.
     Domain pool;
     pool.initialize(POOL_WORLD);
-    if (pool.size() != 1)
+    if (pool.size() != single_rank)
     {
-        GTEST_SKIP();
+        GTEST_SKIP() << "The finite-q sphere uses a single-rank charge FFT.";
     }
+    constexpr int grid_n = 16;
+    constexpr int ik = 0;
     const ModuleBase::Matrix3 cell(1, 0, 0.25, 0, 1, 0, 0, 0, 1.5);
-    const Vector k(0.25, -0.125, 0.375);
     ModulePW::PW_Basis rho;
     ModulePW::PW_Basis_K wfc;
-    rho.initmpi(1, 0, POOL_WORLD);
-    rho.initgrids(ModuleBase::TWO_PI, cell, 16, 16, 16);
-    rho.initparameters(false, charge_cutoff);
-    rho.setuptransform();
-    rho.collect_local_pw();
-    wfc.initmpi(1, 0, POOL_WORLD);
-    wfc.initgrids(ModuleBase::TWO_PI, cell, rho.nx, rho.ny, rho.nz);
-    wfc.initparameters(false, wave_cutoff, 1, &k);
-    wfc.setuptransform();
-    wfc.collect_local_pw();
+    init_fft(pool, rho, wfc, cell, grid_n, grid_n, one_k, &shifted_k);
     UnitCell empty;
     empty.nat = 0;
     empty.ntype = 0;
     empty.tpiba2 = 1.0;
-    const std::vector<double> potential(rho.nrxx, 0.7);
+    const std::vector<double> potential(rho.nrxx, v_mean);
     ModuleDFPT::DFPT_HamiltShift op(empty, &rho, &wfc, potential, nullptr);
-    const Vector fractional(0, 0, 1e-8);
-    const Vector q = fractional * rho.G;
-    const Vector center = k * rho.G + q;
-    op.set_context(q, 0);
+    const Vector q_frac(0, 0, 1e-8);
+    const Vector q_cart = q_frac * rho.G;
+    const Vector kq_cart = shifted_k * rho.G + q_cart;
+    op.set_context(q_cart, ik);
     const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
-    ASSERT_GT(op.dimension(), 0);
-    EXPECT_EQ(basis.get_kplusq(), center);
-    const Complex value(0.5, -0.25);
-    const int n = op.dimension();
-    const Field input(n, value);
-    Field actual(n);
-    op.apply(input.data(), actual.data());
-    for (int i = 0; i < op.dimension(); ++i)
+    const int npw = op.dimension();
+    ASSERT_GT(npw, 0);
+    const Vector kq = basis.get_kplusq();
+    EXPECT_EQ(kq, kq_cart);
+    const Complex psi_amp(0.5, -0.25);
+    const Field psi_g(npw, psi_amp);
+    const Field hpsi_g = shifted_psi(op, psi_g);
+    for (int ig = 0; ig < npw; ++ig)
     {
-        const Vector shifted = basis.get_gcar(i) + center;
-        EXPECT_DOUBLE_EQ(basis.get_gk2(i), shifted.norm2());
-        const Complex error = actual[i] - (shifted.norm2() + 0.7) * value;
-        EXPECT_LE(std::abs(error), tolerance);
+        const Vector gkq = basis.get_gcar(ig) + kq_cart;
+        const double kinetic = basis.get_gk2(ig);
+        const double exact_kin = gkq.norm2();
+        EXPECT_DOUBLE_EQ(kinetic, exact_kin);
+        const Complex delta = hpsi_g[ig] - (exact_kin + v_mean) * psi_amp;
+        const double error = std::abs(delta);
+        EXPECT_LE(error, tolerance);
     }
 }
 
-TEST(DFPTHamiltShift, GammaOnEvenSlabs) { check_layout(12, 1, 1); }
+TEST(DFPTHamiltShift, GammaOnEvenSlabs) { check_pw_slabs(even_nz, one_k, one_plane); }
 
-TEST(DFPTHamiltShift, GammaWithNonzeroElectronicKOnUnevenSlabs) { check_layout(9, 2, 1); }
+TEST(DFPTHamiltShift, GammaWithNonzeroElectronicKOnUnevenSlabs) { check_pw_slabs(uneven_nz, two_k, one_plane); }
 
-TEST(DFPTHamiltShift, ThreeBlocksLeaveOneRealSpaceSlabEmptyOnFourRanks) { check_layout(9, 2, 3); }
+TEST(DFPTHamiltShift, ThreeBlocksLeaveOneRealSpaceSlabEmptyOnFourRanks)
+{
+    constexpr int block_z = 3;
+    check_pw_slabs(uneven_nz, two_k, block_z);
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -426,7 +486,9 @@ int main(int argc, char **argv)
     int pool_size = 1;
     int pool_rank = 0;
     int pool = 0;
-    Parallel_Global::init_pools(ranks, rank, 1, 1, group_size, group_rank, group, pool_size, pool_rank, pool);
+    constexpr int bndpar = 1;
+    constexpr int kpar = 1;
+    Parallel_Global::init_pools(ranks, rank, bndpar, kpar, group_size, group_rank, group, pool_size, pool_rank, pool);
     GRID_WORLD = MPI_COMM_NULL;
     DIAG_WORLD = MPI_COMM_NULL;
     testing::InitGoogleTest(&argc, argv);

@@ -12,7 +12,8 @@ namespace ModuleDFPT
 
 void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional, bool ibz_requested)
 {
-    if (ibz_requested && !is_gamma_q(q_fractional))
+    const bool finite_q = !is_gamma_q(q_fractional);
+    if (ibz_requested && finite_q)
     {
         ModuleBase::WARNING_QUIT(
             "DFPT", "non-Gamma response with a symmetry-reduced k mesh is not implemented; use symmetry -1 "
