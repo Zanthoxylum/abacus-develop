@@ -68,6 +68,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
         data_.set_converged(q_idx, irrep, true);
         return ResponseResult::success();
     }
+    data_.clear_disp();
     const int nat = ucell_->nat;
     // two passes over the 3N displacement basis: first solve every
     // displacement to convergence (the 2n+1 accumulation of
@@ -171,8 +172,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
                 xc_->apply(a_r, dvxc_core[3 * iat + idir]);
             }
         }
-        phon_.set_dvxc_core_table(&dvxc_core);
     }
+    const DFPT_Phon::CoreXcScope core_xc(phon_, dvxc_core);
     for (int iat = 0; iat < nat; ++iat)
     {
         for (int idir = 0; idir < 3; ++idir)

@@ -127,6 +127,113 @@ TEST_F(DFPT_PW_DataTest, SetterRoundTrip)
     clear_qlist();
 }
 
+TEST(DFPTResponseCache, DisplacementsExpireBeforePolarLegsAndCompletedQResults)
+{
+    constexpr int gamma = 0;
+    constexpr int irrep = 0;
+    constexpr int atom = 0;
+    constexpr int dir_x = 0;
+    constexpr bool converged = true;
+    const std::vector<std::complex<double>> dpsi_band_g{{0.5, -0.25}};
+    const std::vector<std::vector<std::vector<std::complex<double>>>> dpsi_g{{dpsi_band_g}};
+    const std::vector<double> freq_cm{0.0, 0.0, 0.0};
+    ModuleDFPT::DFPT_PW_Data response;
+    response.set_converged(gamma, irrep, converged);
+    response.set_phon_freq(gamma, freq_cm);
+    response.set_pos_resp(dir_x, dpsi_g);
+    response.set_dpsi_efield(dir_x, dpsi_g);
+    response.set_dpsi_disp(atom, dir_x, dpsi_g);
+    ASSERT_EQ(response.get_dpsi_disp(atom, dir_x), dpsi_g);
+
+    response.clear_disp();
+    EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+    EXPECT_EQ(response.get_pos_resp(dir_x), dpsi_g);
+    EXPECT_EQ(response.get_dpsi_efield(dir_x), dpsi_g);
+
+    response.set_dpsi_disp(atom, dir_x, dpsi_g);
+    response.clear_q_resp();
+    EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+    EXPECT_TRUE(response.get_pos_resp(dir_x).empty());
+    EXPECT_TRUE(response.get_dpsi_efield(dir_x).empty());
+    EXPECT_TRUE(response.get_converged(gamma, irrep));
+    EXPECT_EQ(response.get_phon_freq(gamma), freq_cm);
+}
+
+TEST(DFPTResponseCache, ReinitAndCleanupDropResponsesOfThePreviousGroundState)
+{
+    constexpr int gamma = 0;
+    constexpr int irrep = 0;
+    constexpr int atom = 0;
+    constexpr int dir_x = 0;
+    constexpr int spin = 0;
+    constexpr int nk = 1;
+    constexpr int nbands = 1;
+    constexpr int npw = 2;
+    constexpr int nrxx = 4;
+    constexpr int nspin = 1;
+    constexpr int nat = 1;
+    constexpr int ncart = 3;
+    constexpr bool converged = true;
+    constexpr bool polar = true;
+    ModuleCell::QList qmesh;
+    qmesh.nkstot = 1;
+    ModuleDFPT::DFPT_PW_Data response;
+    response.set_compute_q0(polar);
+    response.init(&qmesh, nk, nbands, npw, nrxx, nspin, nat, nullptr);
+
+    // Nonempty zero responses are valid. They must become absent on reset.
+    const std::vector<double> drho_r(nrxx);
+    const std::vector<std::complex<double>> drho_g(npw);
+    const std::vector<std::complex<double>> vsc_r(nrxx);
+    const std::vector<std::complex<double>> dpsi_band_g(npw);
+    const std::vector<std::vector<std::vector<std::complex<double>>>> dpsi_g{{dpsi_band_g}};
+    const ModuleBase::matrix polar_tensor(ncart, ncart);
+    const ModuleBase::ComplexMatrix dyn(ncart, ncart);
+    const std::vector<double> freq_cm(ncart);
+    for (const bool reinit : {true, false})
+    {
+        SCOPED_TRACE(reinit);
+        response.set_dpsi_disp(atom, dir_x, dpsi_g);
+        response.set_drho_disp(atom, dir_x, drho_g);
+        response.set_vsc_r(atom, dir_x, vsc_r);
+        response.set_drhoc_g(gamma, drho_g);
+        response.set_drho_r(gamma, spin, drho_r);
+        response.set_drho_g(gamma, spin, drho_g);
+        response.set_pos_resp(dir_x, dpsi_g);
+        response.set_dpsi_efield(dir_x, dpsi_g);
+        response.set_converged(gamma, irrep, converged);
+        response.set_dynmat_raw(gamma, dyn);
+        response.set_born(atom, polar_tensor);
+        response.set_dielectric(polar_tensor);
+        response.set_phon_freq_loto(freq_cm);
+        ASSERT_FALSE(response.get_dpsi_disp(atom, dir_x).empty());
+        ASSERT_TRUE(response.has_dynmat_raw(gamma));
+
+        if (reinit)
+        {
+            response.init(&qmesh, nk, nbands, npw, nrxx, nspin, nat, nullptr);
+        }
+        else
+        {
+            response.clean();
+        }
+        EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_drho_disp(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_vsc_r(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_drhoc_g(gamma).empty());
+        EXPECT_TRUE(response.get_drho_r(gamma, spin).empty());
+        EXPECT_TRUE(response.get_drho_g(gamma, spin).empty());
+        EXPECT_TRUE(response.get_pos_resp(dir_x).empty());
+        EXPECT_TRUE(response.get_dpsi_efield(dir_x).empty());
+        EXPECT_FALSE(response.get_converged(gamma, irrep));
+        EXPECT_FALSE(response.has_dynmat_raw(gamma));
+        EXPECT_EQ(response.get_born(atom).nr, 0);
+        EXPECT_EQ(response.get_dielectric().nr, 0);
+        EXPECT_TRUE(response.get_phon_freq_loto().empty());
+        EXPECT_TRUE(response.get_compute_q0());
+    }
+}
+
 TEST_F(DFPT_PW_DataTest, PerIrrepScfLedger)
 {
     init_qlist();

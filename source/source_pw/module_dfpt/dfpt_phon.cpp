@@ -66,7 +66,13 @@ void DFPT_Phon::set_rho(const DFPT_Rho *rho) { rho_ = rho; }
 
 void DFPT_Phon::set_vxc_r(const std::vector<double> *vxc_r) { vxc_r_ = vxc_r; }
 
-void DFPT_Phon::set_dvxc_core_table(const std::vector<std::vector<std::complex<double>>> *table) { dvxc_core_ = table; }
+DFPT_Phon::CoreXcScope::CoreXcScope(DFPT_Phon &phon, std::vector<std::vector<std::complex<double>>> &dvxc_modes_r)
+    : phon_(phon)
+{
+    phon_.dvxc_core_ = dvxc_modes_r.empty() ? nullptr : &dvxc_modes_r;
+}
+
+DFPT_Phon::CoreXcScope::~CoreXcScope() { phon_.dvxc_core_ = nullptr; }
 
 // ---------------------------------------------------------------------------
 // assemble / diagonalize / LO-TO / sum rule

@@ -429,7 +429,7 @@ TEST_F(DFPTPhonSerialTest, NlccDirectTermsFillSemantics)
         const double im = 0.02 * slot - 0.05;
         table[slot].assign(nrxx, std::complex<double>(re, im));
     }
-    phon_.set_dvxc_core_table(&table);
+    const ModuleDFPT::DFPT_Phon::CoreXcScope core_xc(phon_, table);
 
     // synthetic ground-state XC vector (only the diag term consumes it);
     // zero it so the diag term's only effect is absent (this test targets

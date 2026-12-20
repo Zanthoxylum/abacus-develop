@@ -201,16 +201,29 @@ class DFPT_PW_Data
     void set_docc(int q_idx, const std::vector<std::complex<double>> &occ);
     std::vector<std::complex<double>> get_docc(int q_idx) const;
 
-    /// Discard intermediate mode columns and invalidate their consumers
-    /// when a coupled response or a later stage fails.
-    void discard_responses()
+    /// Only the current displacement pass owns these columns. The position
+    /// response must survive until the subsequent Born contraction.
+    void clear_disp()
     {
-        converged_.clear();
         vsc_r_.clear();
         drho_disp_.clear();
         dpsi_disp_.clear();
+    }
+
+    /// Start a fresh projector solve, including a retry at the same q.
+    /// Keep completed spectra, polar tensors and the per-q ledger.
+    void clear_q_resp()
+    {
+        clear_disp();
         pos_resp_.clear();
         dpsi_efield_.clear();
+    }
+
+    /// Failure also invalidates qualification of the full q list.
+    void discard_responses()
+    {
+        clear_q_resp();
+        converged_.clear();
     }
 
     /// converged screened response potential of displacement (atom, dir):

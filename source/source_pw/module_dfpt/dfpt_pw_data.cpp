@@ -24,6 +24,8 @@ void DFPT_PW_Data::init(
 {
     ModuleBase::TITLE("DFPT_PW_Data", "init");
     ModuleBase::timer::start("DFPT_PW_Data", "init");
+    // Equal grid and band counts do not imply the same ground state.
+    deallocate_memory();
     qlist_ = qlist;
     nk_ = nk;
     nbands_ = nbands;
@@ -353,7 +355,15 @@ void DFPT_PW_Data::deallocate_memory()
     dv_recip_c_.clear();
     dv_rc_.clear();
     dpsi_.clear();
-    converged_.clear();
+    drho_r_.clear();
+    drho_g_.clear();
+    drhoc_g_.clear();
+    discard_responses();
+    dielectric_ = ModuleBase::matrix();
+    phon_freq_loto_.clear();
+    pert_atom_ = -1;
+    pert_dir_ = -1;
+    dmu_ = 0.0;
     residuals_.clear();
     current_iter_.clear();
     ModuleBase::timer::end("DFPT_PW_Data", "deallocate_memory");

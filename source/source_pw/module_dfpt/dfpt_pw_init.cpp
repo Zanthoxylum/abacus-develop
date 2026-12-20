@@ -135,6 +135,14 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
     pimpl_->pw_wfc_ = pw_wfc;
     pimpl_->sf_ = sf;
     pimpl_->veff_r_ = *ctx.veff_r;
+    // Projectors and symmetry maps depend on the states, cell and FFT grid.
+    pimpl_->occ_kq_.clear();
+    pimpl_->eig_kq_.clear();
+    pimpl_->last_q_ = -1;
+    pimpl_->last_ik_ = -1;
+    pimpl_->orbit_ops_.clear();
+    pimpl_->orbit_ixyz2ipw_.clear();
+    pimpl_->orbit_ready_ = false;
     pimpl_->vxc_r_.clear();
     if (ctx.vxc_r != nullptr)
     {
@@ -210,6 +218,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_occ_kq(int q_idx)
     ModuleBase::TITLE("DFPT_PW", "build_occ_kq");
     ModuleBase::timer::Scope timer("DFPT_PW", "build_occ_kq");
     const int nk = pw_wfc_->nks;
+    data_.clear_q_resp();
     occ_kq_.assign(nk, std::vector<std::vector<std::complex<double>>>());
     eig_kq_.assign(nk, std::vector<double>());
     const ModuleBase::Vector3<double> q_frac = data_.get_qvec(q_idx);

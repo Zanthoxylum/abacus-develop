@@ -77,9 +77,19 @@ class DFPT_Phon
     /// TOTAL response (valence + core) supplied by the solver's
     /// accumulation loop; coreless atoms carry their valence-only dvxc
     /// (the kernel term contracts it against the stashed valence
-    /// responses of the mixed piece). Set by the solver once per q,
-    /// before the accumulation pass; owned by the caller.
-    void set_dvxc_core_table(const std::vector<std::vector<std::complex<double>>> *table);
+    /// responses of the mixed piece). Borrow an lvalue only during the
+    /// electronic row loop, including any early return from that loop.
+    class CoreXcScope
+    {
+      public:
+        CoreXcScope(DFPT_Phon &phon, std::vector<std::vector<std::complex<double>>> &dvxc_modes_r);
+        ~CoreXcScope();
+        CoreXcScope(const CoreXcScope &) = delete;
+        CoreXcScope &operator=(const CoreXcScope &) = delete;
+
+      private:
+        DFPT_Phon &phon_;
+    };
 
     void assemble(int q_idx, DFPT_PW_Data &data);
 
