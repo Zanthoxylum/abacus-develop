@@ -413,6 +413,7 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
         }
         if (!result.ok)
         {
+            pimpl_->phon_.clear_elec_dyn();
             pimpl_->data_.discard_responses();
             return result;
         }
