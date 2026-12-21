@@ -175,10 +175,7 @@ class DFPT_Rho
         std::vector<double> &drho_r) const;
 
     /// charge conservation: zero the Delta = -q harmonic when -q is a G vector
-    void zero_neg_q_(const ModuleBase::Vector3<double> &q_cart, std::vector<std::complex<double>> &drho_g) const;
-
-    /// true if q is Gamma within 1e-10
-    static bool is_gamma_q_(const ModuleBase::Vector3<double> &q);
+    void zero_neg_q_(const ModuleBase::Vector3<double> &q_frac, std::vector<std::complex<double>> &drho_g) const;
 
     int nspin_ = 1;
     int nrxx_ = 0;

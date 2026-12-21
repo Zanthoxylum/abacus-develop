@@ -12,8 +12,8 @@ namespace ModuleDFPT
 
 void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional, bool ibz_requested)
 {
-    const double gamma_norm2 = 1.0e-20; ///< match the joint Gamma solver's fractional-q criterion
-    if (ibz_requested && q_fractional.norm2() >= gamma_norm2)
+    const bool finite_q = !is_gamma_q(q_fractional);
+    if (ibz_requested && finite_q)
     {
         ModuleBase::WARNING_QUIT(
             "DFPT", "non-Gamma response symmetry requires the original uniform Monkhorst-Pack mesh; "

@@ -1,4 +1,5 @@
 #include "dfpt_rho.h"
+#include "dfpt_validation.h"
 
 #include "dfpt_kq_basis.h"
 #include "source_base/constants.h"
@@ -57,12 +58,6 @@ void DFPT_Rho::init(const Config &cfg)
     ModuleBase::timer::end("DFPT_Rho", "init");
 }
 
-bool DFPT_Rho::is_gamma_q_(const ModuleBase::Vector3<double> &q)
-{
-    const double gamma_tol = 1.0e-10; ///< empirical parameter: fractional-q tolerance for the Gamma test
-    return std::abs(q.x) < gamma_tol && std::abs(q.y) < gamma_tol && std::abs(q.z) < gamma_tol;
-}
-
 void DFPT_Rho::add_band_(
     int ik,
     int ib,
@@ -72,30 +67,16 @@ void DFPT_Rho::add_band_(
     const DFPT_KQ_Basis &kq,
     std::vector<std::complex<double>> &a_r)
 {
-    const int npw_kq = kq.get_npwk();
-    // k+q G index -> rho-grid ig (both bases share the FFT cell)
-    std::vector<int> kq2rho(npw_kq, -1);
-    for (int igl = 0; igl < npw_kq; ++igl)
-    {
-        kq2rho[igl] = kq.get_ig_rho(igl);
-    }
-    // periodic part u_nk(r) on the shared grid (phase-free FFT)
+    const int npwk = kq.get_npwk();
+    const bool dpsi_ok = npwk > 0 && dpsi.size() == static_cast<size_t>(npwk);
+    check_fft(*pw_wfc_, dpsi_ok, "Occupied response does not match the local k+q basis.");
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    pw_wfc_->recip2real(c_ptr, u_r.data(), ik);
-    // periodic part du_nk(r): scatter the k+q coefficients onto the
-    // rho grid and transform (same convention, so the product is
-    // consistent with the u transform)
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw, std::complex<double>(0.0, 0.0));
-    const int nd = std::min(npw_kq, static_cast<int>(dpsi.size()));
-    for (int igl = 0; igl < nd; ++igl)
-    {
-        if (kq2rho[igl] >= 0)
-        {
-            d_recip[kq2rho[igl]] = dpsi[igl];
-        }
-    }
     std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    pw_rho_->recip2real(d_recip.data(), d_r.data());
+    std::complex<double> *psi_r = u_r.data();
+    std::complex<double> *dpsi_r = d_r.data();
+    const std::complex<double> *dpsi_g = dpsi.data();
+    pw_wfc_->recip2real(c_ptr, psi_r, ik);
+    kq.recip2real(dpsi_g, dpsi_r);
     // same normalization as the GS density accumulation
     // (elecstate_pw.cpp rhoBandK: w1 = wg / omega), including the
     // spin factor 2: QE incdrhoscf uses wgt = 2 * weight / omega
@@ -118,7 +99,7 @@ void DFPT_Rho::make_drho_r_(
     std::vector<std::complex<double>> a_clean(pw_rho_->nrxx);
     pw_rho_->recip2real(drho_g.data(), a_clean.data());
     drho_r.resize(pw_rho_->nrxx);
-    if (is_gamma_q_(q_frac))
+    if (is_gamma_q(q_frac))
     {
         for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
         {
@@ -144,22 +125,20 @@ void DFPT_Rho::make_drho_r_(
     }
 }
 
-void DFPT_Rho::zero_neg_q_(const ModuleBase::Vector3<double> &q_cart, std::vector<std::complex<double>> &drho_g) const
+void DFPT_Rho::zero_neg_q_(const ModuleBase::Vector3<double> &q_frac, std::vector<std::complex<double>> &drho_g) const
 {
     // charge conservation: the Delta = -q harmonic (G+q = 0 component of the
     // response density) must vanish whenever -q falls on a reciprocal
     // lattice vector; for a generic q inside the cell this never triggers
-    const ModuleBase::Vector3<double> mq_cart(-q_cart.x, -q_cart.y, -q_cart.z);
-    const ModuleBase::Vector3<double> mfrac = mq_cart * recip_matrix_.Inverse();
-    const double mr[3] = {std::round(mfrac.x), std::round(mfrac.y), std::round(mfrac.z)};
-    const double gvec_match_tol = 1.0e-6; ///< empirical parameter: folded -q reciprocal-vector match tolerance
-    if (std::abs(mfrac.x - mr[0]) < gvec_match_tol && std::abs(mfrac.y - mr[1]) < gvec_match_tol &&
-        std::abs(mfrac.z - mr[2]) < gvec_match_tol)
+    const double minus_q_hkl[3] = {-std::round(q_frac.x), -std::round(q_frac.y), -std::round(q_frac.z)};
+    const ModuleBase::Vector3<double> nearest_g(minus_q_hkl[0], minus_q_hkl[1], minus_q_hkl[2]);
+    const ModuleBase::Vector3<double> q_residual = q_frac + nearest_g;
+    if (is_gamma_q(q_residual))
     {
         // locate the rho-grid G equal to -q through its FFT cell
-        const int cix = (static_cast<int>(mr[0]) % pw_rho_->nx + pw_rho_->nx) % pw_rho_->nx;
-        const int ciy = (static_cast<int>(mr[1]) % pw_rho_->ny + pw_rho_->ny) % pw_rho_->ny;
-        const int ciz = (static_cast<int>(mr[2]) % pw_rho_->nz + pw_rho_->nz) % pw_rho_->nz;
+        const int cix = (static_cast<int>(minus_q_hkl[0]) % pw_rho_->nx + pw_rho_->nx) % pw_rho_->nx;
+        const int ciy = (static_cast<int>(minus_q_hkl[1]) % pw_rho_->ny + pw_rho_->ny) % pw_rho_->ny;
+        const int ciz = (static_cast<int>(minus_q_hkl[2]) % pw_rho_->nz + pw_rho_->nz) % pw_rho_->nz;
         for (int ig = 0; ig < pw_rho_->npw; ++ig)
         {
             const int isz = pw_rho_->ig2isz[ig];
@@ -185,17 +164,13 @@ void DFPT_Rho::compute_drho(
 {
     ModuleBase::TITLE("DFPT_Rho", "compute_drho");
     ModuleBase::timer::start("DFPT_Rho", "compute_drho");
-    if (pw_rho_ == nullptr || pw_wfc_ == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_Rho", "compute_drho");
-        return;
-    }
-    if (nspin_ != 1)
-    {
-        ModuleBase::WARNING_QUIT("DFPT_Rho", "only nspin = 1 is supported in the design phase");
-    }
+    check_pw_grids(pw_wfc_, pw_rho_);
+    const bool nonmagnetic = nspin_ == 1;
+    check_fft(*pw_wfc_, nonmagnetic, "Only nspin = 1 is supported in the design phase.");
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc_, nk, nbands, nbasis, wg);
     const ModuleBase::Vector3<double> q_frac = data.get_qvec(q_idx);
     const ModuleBase::Vector3<double> q_cart = q_frac * recip_matrix_;
 
@@ -212,7 +187,9 @@ void DFPT_Rho::compute_drho(
             }
             const double w = wg(ik, ib);
             const std::vector<std::complex<double>> dpsi = data.get_dpsi(q_idx, ik, ib);
-            add_band_(ik, ib, w, &psi(ik, ib, 0), dpsi, kq, a_r);
+            constexpr int first_g = 0;
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            add_band_(ik, ib, w, psi_g, dpsi, kq, a_r);
         }
     }
 
@@ -225,7 +202,7 @@ void DFPT_Rho::compute_drho(
     // one-sided sticks whose -G falls outside it. Away from q = 0 the +q
     // harmonic of the response is exactly the one-sided object and no
     // completion applies.
-    if (is_gamma_q_(q_frac))
+    if (is_gamma_q(q_frac))
     {
         for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
         {
@@ -238,7 +215,7 @@ void DFPT_Rho::compute_drho(
     pw_rho_->real2recip(a_r.data(), drho_g.data());
 
     // charge conservation: zero the Delta = -q harmonic
-    zero_neg_q_(q_cart, drho_g);
+    zero_neg_q_(q_frac, drho_g);
     data.set_drho_g(q_idx, 0, drho_g);
 
     // real-space manifest density

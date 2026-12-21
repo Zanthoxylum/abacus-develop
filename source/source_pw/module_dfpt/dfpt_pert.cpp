@@ -240,11 +240,6 @@ void DFPT_Pert::real_space_dv(
     ModuleBase::TITLE("DFPT_Pert", "real_space_dv");
     ModuleBase::timer::start("DFPT_Pert", "real_space_dv");
     const std::vector<std::complex<double>> dv_rc = data.get_dv_rc(q_idx, 0);
-    if (dv_rc.empty() || dv_rc.size() != static_cast<size_t>(pw_rho_->nrxx))
-    {
-        ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
-        return;
-    }
     apply_vr_core(k_idx, dv_rc, psi, kq, dv_psi);
     ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
 }
@@ -260,12 +255,6 @@ void DFPT_Pert::apply_vr(
     ModuleBase::TITLE("DFPT_Pert", "apply_vr");
     ModuleBase::timer::start("DFPT_Pert", "apply_vr");
     (void)q_idx;
-    if (pw_rho_ == nullptr || pw_wfc_ == nullptr || v_rc.size() != static_cast<size_t>(pw_rho_->nrxx))
-    {
-        dv_psi.clear();
-        ModuleBase::timer::end("DFPT_Pert", "apply_vr");
-        return;
-    }
     DFPT_KQ_Basis kq;
     kq.init(pw_wfc_, pw_rho_, q_cart, k_idx);
     apply_vr_core(k_idx, v_rc, psi, kq, dv_psi);
@@ -282,29 +271,34 @@ void DFPT_Pert::apply_vr_core(
     ModuleBase::TITLE("DFPT_Pert", "apply_vr_core");
     ModuleBase::timer::start("DFPT_Pert", "apply_vr_core");
     const int nbands = psi.get_nbands();
+    if (!kq.is_valid())
+    {
+        ModuleBase::WARNING_QUIT("DFPT_Pert", "Missing both FFT bases.");
+    }
     const int npwk_kq = kq.get_npwk();
-    std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw);
-    dv_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq, std::complex<double>(0.0, 0.0)));
+    check_fft_batch(*pw_wfc_, nbands);
+    const int nrxx = pw_rho_->nrxx;
+    const bool dv_ok = nrxx >= 0 && v_rc.size() == static_cast<size_t>(nrxx);
+    const bool has_k = k_idx >= 0 && k_idx < psi.get_nk();
+    const bool psi_ok = has_k && psi.get_nbasis() >= pw_wfc_->npwk[k_idx];
+    const bool rhs_ok = dv_ok && psi_ok;
+    check_fft(*pw_wfc_, rhs_ok, "Incompatible perturbing potential or wavefunction shape.");
+    std::vector<std::complex<double>> dvpsi_work(nrxx);
+    const std::vector<std::complex<double>> zero_band(npwk_kq);
+    dv_psi.assign(nbands, zero_band);
+    constexpr int first_g = 0;
+    constexpr bool add_to_rhs = false;
+    std::complex<double> *dvpsi_r = dvpsi_work.data();
     for (int iband = 0; iband < nbands; ++iband)
     {
-        pw_wfc_->recip2real(&psi(k_idx, iband, 0), u_r.data(), k_idx);
-        for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
+        const std::complex<double> *psi_g = &psi(k_idx, iband, first_g);
+        pw_wfc_->recip2real(psi_g, dvpsi_r, k_idx);
+        for (int ir = 0; ir < nrxx; ++ir)
         {
-            d_r[ir] = u_r[ir] * v_rc[ir];
+            dvpsi_r[ir] *= v_rc[ir];
         }
-        pw_rho_->real2recip(d_r.data(), d_recip.data());
-        std::vector<std::complex<double>> dpsi(npwk_kq, std::complex<double>(0.0, 0.0));
-        for (int igl = 0; igl < npwk_kq; ++igl)
-        {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                dpsi[igl] = d_recip[ig_rho];
-            }
-        }
-        dv_psi[iband] = dpsi;
+        std::complex<double> *dvpsi_g = dv_psi[iband].data();
+        kq.real2recip(dvpsi_r, dvpsi_g, add_to_rhs);
     }
     ModuleBase::timer::end("DFPT_Pert", "apply_vr_core");
 }

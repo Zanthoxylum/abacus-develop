@@ -22,9 +22,9 @@ DFPT_HamiltShift::DFPT_HamiltShift(
     ModulePW::PW_Basis_K *pw_wfc,
     const std::vector<double> &veff_r,
     const DFPT_Pert *pert)
-    : ucell_(&ucell), pw_rho_(pw_rho), pw_wfc_(pw_wfc), pert_(pert), veff_r_(veff_r), tpiba2_(ucell.tpiba2),
-      nrxx_(pw_rho != nullptr ? pw_rho->nrxx : 0)
+    : ucell_(&ucell), pw_rho_(pw_rho), pw_wfc_(pw_wfc), pert_(pert), veff_r_(veff_r), tpiba2_(ucell.tpiba2)
 {
+    nrxx_ = pw_rho ? pw_rho->nrxx : 0;
     for (int it = 0; it < ucell_->ntype; ++it)
     {
         const pseudo &ncpp = ucell_->atoms[it].ncpp;
@@ -63,16 +63,17 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
 {
     ModuleBase::TITLE("DFPT_HamiltShift", "set_context");
     ModuleBase::timer::start("DFPT_HamiltShift", "set_context");
+    if (!pw_wfc_ && !pw_rho_)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing both FFT bases.");
+    }
     kq_.init(pw_wfc_, pw_rho_, q_cart, k_idx);
     ik_cache_ = k_idx;
     const int npw = kq_.get_npwk();
 
-    // k+q G index -> charge-grid G index (both bases share the FFT cell)
-    kq2rho_.assign(npw, -1);
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        kq2rho_[igl] = kq_.get_ig_rho(igl);
-    }
+    const bool slab_ok = nrxx_ >= 0 && nrxx_ == pw_rho_->nrxx;
+    const bool veff_ok = slab_ok && veff_r_.size() == static_cast<size_t>(nrxx_);
+    check_fft(*pw_wfc_, veff_ok, "Local effective potential does not match the FFT slab.");
 
     // cache the beta projectors of every atom on the k+q list
     std::vector<ModuleBase::Vector3<double>> gk(npw);
@@ -92,8 +93,7 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
         pert_->build_vkb(it, ia, gk, vkb_cache_[iat]);
     }
 
-    x_recip_.assign(pw_rho_->npw, std::complex<double>(0.0, 0.0));
-    x_r_.assign(nrxx_, std::complex<double>(0.0, 0.0));
+    psi_work_r_.resize(nrxx_);
     ModuleBase::timer::end("DFPT_HamiltShift", "set_context");
 }
 
@@ -113,44 +113,34 @@ int DFPT_HamiltShift::dimension() const
     return kq_.get_npwk();
 }
 
-void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double> *y) const
+void DFPT_HamiltShift::apply(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const
 {
     ModuleBase::TITLE("DFPT_HamiltShift", "apply");
     ModuleBase::timer::start("DFPT_HamiltShift", "apply");
     const int npw = kq_.get_npwk();
-    if (npw <= 0 || x == nullptr || y == nullptr)
+    const ModulePW::PW_Basis *grid = pw_wfc_ ? pw_wfc_ : pw_rho_;
+    if (!grid)
     {
-        ModuleBase::timer::end("DFPT_HamiltShift", "apply");
-        return;
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing both FFT bases.");
     }
+    const bool vectors_ok = psi_g && hpsi_g;
+    const bool hpsi_ok = npw > 0 && vectors_ok;
+    check_fft(*grid, hpsi_ok, "Missing shifted Hamiltonian input or output.");
     // kinetic part minus the eigenvalue shift
     for (int igl = 0; igl < npw; ++igl)
     {
-        y[igl] = (tpiba2_ * kq_.get_gk2(igl) - shift_) * x[igl];
+        hpsi_g[igl] = (tpiba2_ * kq_.get_gk2(igl) - shift_) * psi_g[igl];
     }
     // local effective potential: phase-free FFT convolution on the shared
     // grid (the k+q Bloch phases cancel in the product, real_space_dv conv.)
-    std::fill(x_recip_.begin(), x_recip_.end(), std::complex<double>(0.0, 0.0));
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        if (kq2rho_[igl] >= 0)
-        {
-            x_recip_[kq2rho_[igl]] = x[igl];
-        }
-    }
-    pw_rho_->recip2real(x_recip_.data(), x_r_.data());
+    std::complex<double> *psi_r = psi_work_r_.data();
+    kq_.recip2real(psi_g, psi_r);
     for (int ir = 0; ir < nrxx_; ++ir)
     {
-        x_r_[ir] *= veff_r_[ir];
+        psi_r[ir] *= veff_r_[ir];
     }
-    pw_rho_->real2recip(x_r_.data(), x_recip_.data());
-    for (int igl = 0; igl < npw; ++igl)
-    {
-        if (kq2rho_[igl] >= 0)
-        {
-            y[igl] += x_recip_[kq2rho_[igl]];
-        }
-    }
+    constexpr bool add_local_v = true;
+    kq_.real2recip(psi_r, hpsi_g, add_local_v);
     // nonlocal part with the cached k+q projectors
     for (int iat = 0; iat < ucell_->nat; ++iat)
     {
@@ -166,7 +156,7 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
         {
             for (int igl = 0; igl < npw; ++igl)
             {
-                becp_[mu] += std::conj(vkb[mu][igl]) * x[igl];
+                becp_[mu] += std::conj(vkb[mu][igl]) * psi_g[igl];
             }
         }
         dbecp_.assign(nh, std::complex<double>(0.0, 0.0));
@@ -185,7 +175,7 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
         {
             for (int igl = 0; igl < npw; ++igl)
             {
-                y[igl] += vkb[mu][igl] * dbecp_[mu];
+                hpsi_g[igl] += vkb[mu][igl] * dbecp_[mu];
             }
         }
     }
