@@ -333,24 +333,24 @@ void DFPT_Pert::apply_dv(
     // nonlocal contribution: dVnl/dtau |psi> (per displaced atom)
     std::vector<std::vector<std::complex<double>>> dv_psi_nl;
     dVnl_dtau(atom_idx, dir, q_cart, psi, k_idx, dv_psi_nl);
-    if (dv_psi_nl.size() == static_cast<size_t>(nbands))
+    const int npw_kq = kq.get_npwk();
+    const std::vector<std::complex<double>> missing_rhs;
+    for (int ib = 0; ib < nbands; ++ib)
     {
-        for (int iband = 0; iband < nbands; ++iband)
+        const bool local_ok = has_pw_band(dv_psi, ib, npw_kq);
+        const bool nonlocal_ok = has_pw_band(dv_psi_nl, ib, npw_kq);
+        if (!local_ok || !nonlocal_ok)
         {
-            if (dv_psi[iband].size() != dv_psi_nl[iband].size())
-            {
-                continue;
-            }
-            for (size_t i = 0; i < dv_psi[iband].size(); ++i)
-            {
-                dv_psi[iband][i] += dv_psi_nl[iband][i];
-            }
+            // Invalidate this slot, including any previous solution. Only the
+            // consumer knows whether this band contributes to the response.
+            data.set_dpsi(q_idx, k_idx, ib, missing_rhs);
+            continue;
         }
-    }
-
-    for (int iband = 0; iband < nbands; ++iband)
-    {
-        data.set_dpsi(q_idx, k_idx, iband, dv_psi[iband]);
+        for (int ig = 0; ig < npw_kq; ++ig)
+        {
+            dv_psi[ib][ig] += dv_psi_nl[ib][ig];
+        }
+        data.set_dpsi(q_idx, k_idx, ib, dv_psi[ib]);
     }
     ModuleBase::timer::end("DFPT_Pert", "apply_dv");
 }

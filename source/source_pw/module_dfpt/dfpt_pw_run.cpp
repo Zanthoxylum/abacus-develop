@@ -191,7 +191,17 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
                 }
             }
             // 2n+1 accumulation of this converged displacement
-            phon_.accumulate_electron(q_idx, iat, idir, gs_psi_, wg_, data_, dvxc_r);
+            std::string row_error;
+            phon_.accumulate_electron(q_idx, iat, idir, gs_psi_, wg_, data_, dvxc_r, row_error);
+            if (!row_error.empty())
+            {
+                const int atom_number = iat + 1;
+                const char direction = static_cast<char>('x' + idir);
+                const std::string message = "DFPT response failure: stage=electronic q_index=" + std::to_string(q_idx) +
+                                            " atom=" + std::to_string(atom_number) + " direction=" + direction + " " +
+                                            row_error;
+                return ResponseResult::failure(message);
+            }
         }
     }
     data_.add_residual(q_idx, irrep, worst);

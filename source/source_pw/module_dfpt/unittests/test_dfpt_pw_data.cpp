@@ -33,6 +33,23 @@
  *     - per-(q, irrep) SCF ledger (B4: sunk from DFPT_IrrepData)
  */
 
+TEST(DFPTBandShape, DistinguishesMissingBandsFromZeroCoefficientsAndEmptySlices)
+{
+    constexpr int npw_local = 3;
+    constexpr int first_band = 0;
+    constexpr int second_band = 1;
+    constexpr int empty_slice = 0;
+    const std::vector<std::complex<double>> zero_g(npw_local);
+    std::vector<std::vector<std::complex<double>>> bands_g{zero_g};
+    EXPECT_TRUE(ModuleDFPT::has_pw_band(bands_g, first_band, npw_local));
+    EXPECT_FALSE(ModuleDFPT::has_pw_band(bands_g, second_band, empty_slice));
+    bands_g.emplace_back();
+    EXPECT_TRUE(ModuleDFPT::has_pw_band(bands_g, second_band, empty_slice));
+    EXPECT_FALSE(ModuleDFPT::has_pw_band(bands_g, second_band, npw_local));
+    bands_g[first_band].pop_back();
+    EXPECT_FALSE(ModuleDFPT::has_pw_band(bands_g, first_band, npw_local));
+}
+
 class DFPT_PW_DataTest : public ::testing::Test
 {
   protected:

@@ -32,6 +32,9 @@ namespace ModuleDFPT
 /// finite-difference references follow.
 inline bool dfpt_band_occupied(const ModuleBase::matrix &wg, int ik, int ib) { return wg(ik, ib) > 0.5 * wg(ik, 0); }
 
+/// A [band][G] block must contain the requested band even on an empty local slice.
+bool has_pw_band(const std::vector<std::vector<std::complex<double>>> &bands_g, int ib, int npw_local);
+
 /// Validate the q-point ordering for the polar (dfpt_compute_q0)
 /// pipeline: when compute_q0 is on, Gamma must be the FIRST q point
 /// (the E-field response, dielectric tensor and Born charges are
