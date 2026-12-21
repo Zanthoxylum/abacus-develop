@@ -357,7 +357,7 @@ void DFPT_Pert::build_dv_u(
     DFPT_PW_Data &data)
 {
     ModuleBase::TITLE("DFPT_Pert", "build_dv_u");
-    ModuleBase::timer::start("DFPT_Pert", "build_dv_u");
+    ModuleBase::timer::Scope timer("DFPT_Pert", "build_dv_u");
     // C1 frozen term of the first-order Hubbard potential:
     //   |dphi(k+q)/dtau> V_eff <phi(k)|psi> + adjoint
     // The provider is only usable when its occupation matrices are

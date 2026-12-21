@@ -208,27 +208,36 @@ TEST_F(DFPTPertSerialTest, BareActionMatchesAnalyticConvolutionWithoutChangingRe
 
 TEST_F(DFPTPertSerialTest, BuildDvWithInactiveDftuIsPurePW)
 {
-    // a wired but unusable provider (occupation matrices not initialized)
-    // must not change the assembled first-order potential (U0 reservation);
-    // DFPT_PW::init additionally rejects a wired provider outright
-    ModuleDFPT::DFPT_PW_Data data_plain;
-    data_plain.init(&qlist_, 1, 2, pw_wfc_.npwk_max, pw_rho_.nrxx, 1, 1, nullptr);
-    pert_.build_dv(0, 0, 1, data_plain);
+    // An inactive DFT+U provider must leave repeated PW perturbations unchanged.
+    constexpr int q_idx = 0;
+    constexpr int atom_idx = 0;
+    constexpr int y_dir = 1;
+    constexpr int spin = 0;
+    constexpr int nk = 1;
+    constexpr int nbands = 2;
+    constexpr int nat = 1;
+    constexpr int nspin = 1;
+    ModuleDFPT::DFPT_PW_Data pw_response;
+    pw_response.init(&qlist_, nk, nbands, pw_wfc_.npwk_max, pw_rho_.nrxx, nspin, nat, nullptr);
+    pert_.build_dv(q_idx, atom_idx, y_dir, pw_response);
+    const std::vector<std::complex<double>> dv_pw = pw_response.get_dv_rc(q_idx, spin);
+    ASSERT_EQ(dv_pw.size(), static_cast<size_t>(pw_rho_.nrxx));
 
     Plus_U_Base dftu;
-    ModuleDFPT::DFPT_PW_Data data_u;
-    data_u.init(&qlist_, 1, 2, pw_wfc_.npwk_max, pw_rho_.nrxx, 1, 1, &dftu);
-    EXPECT_TRUE(data_u.with_u());
-    EXPECT_FALSE(data_u.u_active());
-    pert_.build_dv(0, 0, 1, data_u);
-
-    const std::vector<std::complex<double>> dv_a = data_plain.get_dv_rc(0, 0);
-    const std::vector<std::complex<double>> dv_b = data_u.get_dv_rc(0, 0);
-    ASSERT_EQ(dv_a.size(), static_cast<size_t>(pw_rho_.nrxx));
-    ASSERT_EQ(dv_a.size(), dv_b.size());
-    for (size_t i = 0; i < dv_a.size(); ++i)
+    ModuleDFPT::DFPT_PW_Data u_response;
+    u_response.init(&qlist_, nk, nbands, pw_wfc_.npwk_max, pw_rho_.nrxx, nspin, nat, &dftu);
+    ASSERT_TRUE(u_response.with_u());
+    ASSERT_FALSE(u_response.u_active());
+    constexpr int rebuilds = 2;
+    for (int step = 0; step < rebuilds; ++step)
     {
-        EXPECT_DOUBLE_EQ(dv_a[i].real(), dv_b[i].real());
-        EXPECT_DOUBLE_EQ(dv_a[i].imag(), dv_b[i].imag());
+        pert_.build_dv(q_idx, atom_idx, y_dir, u_response);
+        const std::vector<std::complex<double>> dv_u = u_response.get_dv_rc(q_idx, spin);
+        ASSERT_EQ(dv_u.size(), dv_pw.size());
+        for (size_t ir = 0; ir < dv_pw.size(); ++ir)
+        {
+            EXPECT_DOUBLE_EQ(dv_pw[ir].real(), dv_u[ir].real());
+            EXPECT_DOUBLE_EQ(dv_pw[ir].imag(), dv_u[ir].imag());
+        }
     }
 }
