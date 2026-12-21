@@ -92,10 +92,9 @@ class DFPT_PW_Data
     /// First-order perturbation potential dV stored as complex plane-wave
     /// coefficients (indexed by the rho-grid ig) and as the corresponding
     /// complex real-space array on the shared FFT grid (C1).
-    /// The reciprocal coefficients already carry the -i(Delta+q) prefactor
-    /// and the atomic phase exp(i(Delta+q).tau); the real-space array is
-    /// their inverse Fourier transform, so that dV.psi is a plain cyclic
-    /// convolution on the shared grid (apply_dv needs no extra q-phase).
+    /// The displacement derivative and the atomic phase are already in
+    /// the reciprocal coefficients. Their inverse FFT gives a potential
+    /// that acts by cyclic convolution without an additional q phase.
     void set_dv_recip_c(int q_idx, int spin, const std::vector<std::complex<double>> &v);
     std::vector<std::complex<double>> get_dv_recip_c(int q_idx, int spin) const;
     void set_dv_rc(int q_idx, int spin, const std::vector<std::complex<double>> &v);
@@ -138,11 +137,8 @@ class DFPT_PW_Data
     void set_phon_freq_loto(const std::vector<double> &freq) { phon_freq_loto_ = freq; }
     std::vector<double> get_phon_freq_loto() const { return phon_freq_loto_; }
 
-    /// The perturbation currently being solved: displacement of which linear
-    /// atom index (over all atoms) and along which cartesian direction.
-    /// Set by DFPT_Pert::build_dv and consumed by DFPT_Pert::apply_dv so the
-    /// Stern solver can keep applying the same perturbation per irrep without
-    /// re-passing (atom,dir) on every matrix-vector product.
+    /// DFPT_Pert::build_dv selects the displaced atom and Cartesian direction.
+    /// bare_dv_psi uses both indices for the nonlocal action at each k.
     void set_pert_atom(int atom_idx) { pert_atom_ = atom_idx; }
     int get_pert_atom() const { return pert_atom_; }
     void set_pert_dir(int dir) { pert_dir_ = dir; }

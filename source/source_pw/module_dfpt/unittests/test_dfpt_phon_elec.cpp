@@ -234,16 +234,21 @@ TEST_F(DFPTPhonElecTest, AccumulateElectronAnalyticContraction)
     {
         dpsi_inj[1] = std::complex<double>(-0.2, 0.05);
     }
-    data_.set_dpsi_disp(first_atom, y_dir, {{dpsi_inj}});
+    constexpr int occupied = 0;
+    constexpr int unoccupied = 1;
+    const int npw_kq = kq.get_npwk();
+    const std::vector<std::complex<double>> prev_dpsi(npw_kq, {-0.4, 0.2});
+    data_.set_dpsi(first_q, first_k, occupied, prev_dpsi);
+    const std::vector<std::vector<std::vector<std::complex<double>>>> saved_dpsi{{dpsi_inj}};
+    data_.set_dpsi_disp(first_atom, y_dir, saved_dpsi);
     phon_.accumulate_electron(first_q, first_atom, y_dir, psi, wg, data_, no_core_, row_error_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
 
     check_pw_row(y_dir, kq, wg, dpsi_inj);
 
-    // Restoring a saved solution is an exact copy.
-    constexpr int occupied = 0;
-    const std::vector<std::complex<double>> restored = data_.get_dpsi(first_q, first_k, occupied);
-    EXPECT_EQ(restored, dpsi_inj);
+    EXPECT_EQ(data_.get_dpsi(first_q, first_k, occupied), prev_dpsi);
+    EXPECT_TRUE(data_.get_dpsi(first_q, first_k, unoccupied).empty());
+    EXPECT_EQ(data_.get_dpsi_disp(first_atom, y_dir), saved_dpsi);
 }
 
 TEST_F(DFPTPhonElecTest, AccumulateElectronGenericQ)
@@ -479,12 +484,15 @@ TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_, row_error_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
+    const std::vector<std::complex<double>> prev_dpsi = dpsi_disp[second_k][occupied];
     dpsi_disp[second_k][occupied].pop_back();
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_, row_error_);
     EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0"));
+    EXPECT_EQ(data_.get_dpsi(first_q, second_k, occupied), prev_dpsi);
     dpsi_disp[second_k].clear();
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_, row_error_);
     EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0"));
+    EXPECT_EQ(data_.get_dpsi(first_q, second_k, occupied), prev_dpsi);
 }

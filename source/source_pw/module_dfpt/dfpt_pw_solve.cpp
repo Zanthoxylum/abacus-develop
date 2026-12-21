@@ -80,53 +80,61 @@ void DFPT_PW::Impl::assemble_v_sc(
     }
 }
 
-DFPT_PW::ResponseResult DFPT_PW::Impl::sternheimer_per_band(
+DFPT_PW::ResponseResult DFPT_PW::Impl::solve_disp_k(
     int ik,
-    int ib,
-    const std::vector<std::vector<std::complex<double>>> &dv_sc,
-    int nbands,
+    const std::vector<std::vector<std::complex<double>>> &induced_g,
     int lin_max,
     double lin_thr)
 {
-    if (!dfpt_band_occupied(wg_, ik, ib))
-    {
-        return ResponseResult::success();
-    }
-    std::vector<std::complex<double>> rhs = data_.get_dpsi(last_q_, ik, ib);
-    const bool dbg = (getenv("DFPT_DEBUG") != nullptr);
+    const int nbands = gs_psi_.get_nbands();
     const int direction = data_.get_pert_dir();
-    if (rhs.empty() || static_cast<int>(dv_sc.size()) != nbands || rhs.size() != dv_sc[ib].size())
+    const bool debug_solve = getenv("DFPT_DEBUG") != nullptr;
+    std::vector<std::vector<std::complex<double>>> dv_psi = pert_.bare_dv_psi(last_q_, ik, gs_psi_, data_);
+    const bool induced_ok = static_cast<int>(induced_g.size()) == nbands;
+    for (int ib = 0; ib < nbands; ++ib)
     {
-        const std::string context = response_context("displacement_inner", ik, ib, direction);
-        const std::string message = "DFPT response failure: " + context + " reason=InvalidInput missing response leg";
-        return ResponseResult::failure(message);
-    }
-    for (size_t i = 0; i < rhs.size(); ++i)
-    {
-        rhs[i] = -(rhs[i] + dv_sc[ib][i]);
-    }
-    std::vector<std::complex<double>> dpsi_out;
-    const ResponseResult result =
-        solve_linear_response("displacement_inner", ik, ib, direction, lin_max, lin_thr, rhs, dpsi_out);
-    if (!result.ok)
-    {
-        return result;
-    }
-    if (dbg)
-    {
-        double nr = 0.0;
-        double nb2 = 0.0;
-        for (size_t i = 0; i < dpsi_out.size(); ++i)
+        if (!dfpt_band_occupied(wg_, ik, ib))
         {
-            nr += std::norm(dpsi_out[i]);
-            nb2 += std::norm(rhs[i]);
+            continue;
         }
-        std::cout << "DBG solve ik=" << ik << " ib=" << ib << " eps=" << eig_(ik, ib) << " res=" << result.residual
-                  << " |dpsi|=" << std::sqrt(nr) << " |rhs|=" << std::sqrt(nb2)
-                  << " finite=" << (std::isfinite(std::sqrt(nr)) ? 1 : 0) << std::endl;
+        std::vector<std::complex<double>> &rhs_g = dv_psi[ib];
+        const bool same_npw = induced_ok && rhs_g.size() == induced_g[ib].size();
+        if (rhs_g.empty() || !same_npw)
+        {
+            const std::string context = response_context("displacement_inner", ik, ib, direction);
+            const std::string message =
+                "DFPT response failure: " + context + " reason=InvalidInput missing response leg";
+            return ResponseResult::failure(message);
+        }
+        for (size_t ig = 0; ig < rhs_g.size(); ++ig)
+        {
+            rhs_g[ig] = -(rhs_g[ig] + induced_g[ib][ig]);
+        }
+        std::vector<std::complex<double>> dpsi_g;
+        const ResponseResult band =
+            solve_linear_response("displacement_inner", ik, ib, direction, lin_max, lin_thr, rhs_g, dpsi_g);
+        if (!band.ok)
+        {
+            return band;
+        }
+        if (debug_solve)
+        {
+            double dpsi_norm2 = 0.0;
+            double rhs_norm2 = 0.0;
+            for (size_t ig = 0; ig < dpsi_g.size(); ++ig)
+            {
+                dpsi_norm2 += std::norm(dpsi_g[ig]);
+                rhs_norm2 += std::norm(rhs_g[ig]);
+            }
+            const double dpsi_norm = std::sqrt(dpsi_norm2);
+            const double rhs_norm = std::sqrt(rhs_norm2);
+            std::cout << "DBG solve ik=" << ik << " ib=" << ib << " eps=" << eig_(ik, ib) << " res=" << band.residual
+                      << " |dpsi|=" << dpsi_norm << " |rhs|=" << rhs_norm
+                      << " finite=" << (std::isfinite(dpsi_norm) ? 1 : 0) << std::endl;
+        }
+        data_.set_dpsi(last_q_, ik, ib, dpsi_g);
     }
-    data_.set_dpsi(last_q_, ik, ib, dpsi_out);
-    return result;
+    return ResponseResult::success();
 }
 
 void DFPT_PW::Impl::stash_converged_disp_response(
@@ -138,11 +146,7 @@ void DFPT_PW::Impl::stash_converged_disp_response(
     int nbands)
 {
     data_.set_vsc_r(iat, idir, v_sc_r_last);
-    // stash the converged density response too: the two-pass accumulation
-    // rebuilds f_xc.(drho_val + drhoc) per displacement after the working
-    // drho slots have moved on; only needed when some species carries
-    // a nonlinear core correction (skip the 3*nat*npw complex copies
-    // for coreless runs)
+    // NLCC needs each converged valence response to rebuild the XC kernel.
     {
         bool nlcc_any_solve = false;
         for (int it = 0; it < ucell_->ntype; ++it)
@@ -330,7 +334,6 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
                 }
                 continue;
             }
-            pert_.apply_dv(q_idx, ik, gs_psi_, data_);
             std::vector<std::vector<std::complex<double>>> dv_sc;
             pert_.apply_vr(q_idx, ik, v_sc_r, gs_psi_, q_cart, dv_sc);
             if (ik != last_ik_ || last_q_ != q_idx)
@@ -343,13 +346,10 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
                     debug_h_consistency(*hamilt_, occ_kq_[ik], eig_kq_[ik]);
                 }
             }
-            for (int ib = 0; ib < nbands; ++ib)
+            const ResponseResult disp_k = solve_disp_k(ik, dv_sc, lin_max, lin_thr);
+            if (!disp_k.ok)
             {
-                const ResponseResult band = sternheimer_per_band(ik, ib, dv_sc, nbands, lin_max, lin_thr);
-                if (!band.ok)
-                {
-                    return band;
-                }
+                return disp_k;
             }
         }
 

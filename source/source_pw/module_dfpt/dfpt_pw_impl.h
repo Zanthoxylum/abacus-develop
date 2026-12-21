@@ -164,11 +164,9 @@ class DFPT_PW::Impl
         double lin_thr,
         const std::vector<std::complex<double>> &rhs,
         std::vector<std::complex<double>> &solution);
-    ResponseResult sternheimer_per_band(
+    ResponseResult solve_disp_k(
         int ik,
-        int ib,
-        const std::vector<std::vector<std::complex<double>>> &dv_sc,
-        int nbands,
+        const std::vector<std::vector<std::complex<double>>> &induced_g,
         int lin_max,
         double lin_thr);
     void stash_converged_disp_response(

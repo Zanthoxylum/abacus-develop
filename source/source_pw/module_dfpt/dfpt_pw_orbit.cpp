@@ -162,14 +162,10 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_orbit_mode(
         }
         else
         {
-            pert_.apply_dv(q_idx, ik, gs_psi_, data_);
-            for (int ib = 0; ib < nbands; ++ib)
+            const ResponseResult disp_k = solve_disp_k(ik, induced, lin_max, lin_thr);
+            if (!disp_k.ok)
             {
-                const ResponseResult band = sternheimer_per_band(ik, ib, induced, nbands, lin_max, lin_thr);
-                if (!band.ok)
-                {
-                    return band;
-                }
+                return disp_k;
             }
         }
     }

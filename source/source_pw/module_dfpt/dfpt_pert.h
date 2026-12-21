@@ -36,11 +36,13 @@ class DFPT_Pert
         int dir,
         DFPT_PW_Data &data);
 
-    void apply_dv(
+    /// Bare dV_ext |psi> for one k, indexed by band and G at k+q.
+    /// A missing local or nonlocal contribution leaves that band empty.
+    std::vector<std::vector<std::complex<double>>> bare_dv_psi(
         int q_idx,
         int k_idx,
-        const psi::Psi<std::complex<double>> &psi,
-        DFPT_PW_Data &data);
+        const psi::Psi<std::complex<double>> &psi_g,
+        const DFPT_PW_Data &response);
 
     /// C5: real-space kernel of the same-atom second-order LOCAL potential
     /// d2V_loc(r) = d^2 V_loc / d tau_{da} d tau_{db} (both displacement
@@ -170,14 +172,12 @@ class DFPT_Pert
     /// linear atom index -> (type, picture) of ucell_.
     void atom_index(int atom_idx, int &it, int &ia) const;
 
-    /// General (nonlocal and local) part of apply_dv for the compartments that
-    /// live in real space (local potential); the |psi> product requires the
-    /// shared real-space grid of pw_rho_/pw_wfc_.
+    /// Local part of the bare action on the shared density and wavefunction FFT grid.
     void real_space_dv(
         int q_idx,
         int k_idx,
-        const psi::Psi<std::complex<double>> &psi,
-        DFPT_PW_Data &data,
+        const psi::Psi<std::complex<double>> &psi_g,
+        const DFPT_PW_Data &response,
         const DFPT_KQ_Basis &kq,
         std::vector<std::vector<std::complex<double>>> &dv_psi) const;
 

@@ -36,8 +36,8 @@ class DFPT_Rho;
  *        + sum_kn wg <psi_nk | d2_ab V_ext | psi_nk>   (same atom a,b only)
  * with dpsi^b the converged Sternheimer solution for displacement b and
  * dV^a_ext the BARE first-order external potential of displacement a; the
- * row D[b][*] uses the saved response of displacement b. The working
- * k/band slots hold bare perturbations during the contraction.
+ * row D[b][*] contracts the saved response of b with the bare action
+ * of each column a, leaving the working solutions unchanged.
  *
  * nlcc systems add two direct terms (QE ph.x ground truth: dynmat_nlcc
  * and dynmatcc, both absent from the wavefunction response). Kernel

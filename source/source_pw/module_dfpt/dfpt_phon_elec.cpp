@@ -26,25 +26,11 @@ namespace
 /// dpsi layout of one displacement: [k][band][G]
 using DpsiDisp = std::vector<std::vector<std::vector<std::complex<double>>>>;
 
-/// Restore only stored bands. Unoccupied trailing bands may be absent.
-void restore_dpsi(DFPT_PW_Data &response, int q_idx, const DpsiDisp &dpsi_disp)
-{
-    for (size_t ik = 0; ik < dpsi_disp.size(); ++ik)
-    {
-        const int k_idx = static_cast<int>(ik);
-        for (size_t ib = 0; ib < dpsi_disp[ik].size(); ++ib)
-        {
-            const int band_idx = static_cast<int>(ib);
-            response.set_dpsi(q_idx, k_idx, band_idx, dpsi_disp[ik][ib]);
-        }
-    }
-}
-
 /// bare-potential cross sum X_ba = sum_kn wg <dpsi^b | dV^a_ext | psi>;
 /// dV^a_ext must have been built (build_dv) before this call
 std::string cross_sum(
     DFPT_Pert &pert,
-    DFPT_PW_Data &response,
+    const DFPT_PW_Data &response,
     int q_idx,
     const DpsiDisp &dpsi_disp,
     const psi::Psi<std::complex<double>> &psi_g,
@@ -55,14 +41,14 @@ std::string cross_sum(
     const int nbands = psi_g.get_nbands();
     for (int ik = 0; ik < nk; ++ik)
     {
-        pert.apply_dv(q_idx, ik, psi_g, response);
+        const std::vector<std::vector<std::complex<double>>> dv_psi = pert.bare_dv_psi(q_idx, ik, psi_g, response);
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
             {
                 continue;
             }
-            const std::vector<std::complex<double>> bare_rhs = response.get_dpsi(q_idx, ik, ib);
+            const std::vector<std::complex<double>> &bare_rhs = dv_psi[ib];
             const int npw_kq = static_cast<int>(bare_rhs.size());
             if (bare_rhs.empty() || !has_pw_band(dpsi_disp[ik], ib, npw_kq))
             {
@@ -142,7 +128,7 @@ void DFPT_Phon::accumulate_electron(
     }
     const int rowb = 3 * atom_idx + dir;
 
-    // A working slot may belong to another displacement or a bare RHS.
+    // The current working solution can belong to a different displacement.
     const DpsiDisp dpsi_disp = data.get_dpsi_disp(atom_idx, dir);
     const int nk_psi = psi.get_nk();
     if (dpsi_disp.size() != static_cast<size_t>(nk_psi))
@@ -169,7 +155,6 @@ void DFPT_Phon::accumulate_electron(
             row_error = cross_sum(*pert_, data, q_idx, dpsi_disp, psi, wg, cross);
             if (!row_error.empty())
             {
-                restore_dpsi(data, q_idx, dpsi_disp);
                 ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
                 return;
             }
@@ -195,8 +180,6 @@ void DFPT_Phon::accumulate_electron(
         accum_nlcc_diag(atom_idx, q_idx);
     }
 
-    // restore the converged dpsi of this displacement
-    restore_dpsi(data, q_idx, dpsi_disp);
     ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
 }
 

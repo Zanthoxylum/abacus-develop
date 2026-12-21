@@ -202,7 +202,7 @@ void DFPT_Pert::build_dv(
     ModuleBase::timer::start("DFPT_Pert", "build_dv");
     // the local first-order potential is assembled on the rho grid in reciprocal
     // space (reciprocal coefficients indexed by the rho-basis ig), then brought
-    // to the shared real-space grid where apply_dv performs the convolution.
+    // to the shared real-space grid for convolution with the input states.
     if (pw_rho_ == nullptr)
     {
         ModuleBase::timer::end("DFPT_Pert", "build_dv");
@@ -232,20 +232,21 @@ void DFPT_Pert::build_dv(
 void DFPT_Pert::real_space_dv(
     int q_idx,
     int k_idx,
-    const psi::Psi<std::complex<double>> &psi,
-    DFPT_PW_Data &data,
+    const psi::Psi<std::complex<double>> &psi_g,
+    const DFPT_PW_Data &response,
     const DFPT_KQ_Basis &kq,
     std::vector<std::vector<std::complex<double>>> &dv_psi) const
 {
     ModuleBase::TITLE("DFPT_Pert", "real_space_dv");
     ModuleBase::timer::start("DFPT_Pert", "real_space_dv");
-    const std::vector<std::complex<double>> dv_rc = data.get_dv_rc(q_idx, 0);
+    constexpr int spin = 0;
+    const std::vector<std::complex<double>> dv_rc = response.get_dv_rc(q_idx, spin);
     if (dv_rc.empty() || dv_rc.size() != static_cast<size_t>(pw_rho_->nrxx))
     {
         ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
         return;
     }
-    apply_vr_core(k_idx, dv_rc, psi, kq, dv_psi);
+    apply_vr_core(k_idx, dv_rc, psi_g, kq, dv_psi);
     ModuleBase::timer::end("DFPT_Pert", "real_space_dv");
 }
 
@@ -309,50 +310,44 @@ void DFPT_Pert::apply_vr_core(
     ModuleBase::timer::end("DFPT_Pert", "apply_vr_core");
 }
 
-void DFPT_Pert::apply_dv(
+std::vector<std::vector<std::complex<double>>> DFPT_Pert::bare_dv_psi(
     int q_idx,
     int k_idx,
-    const psi::Psi<std::complex<double>> &psi,
-    DFPT_PW_Data &data)
+    const psi::Psi<std::complex<double>> &psi_g,
+    const DFPT_PW_Data &response)
 {
-    ModuleBase::TITLE("DFPT_Pert", "apply_dv");
-    ModuleBase::timer::start("DFPT_Pert", "apply_dv");
-    const int atom_idx = data.get_pert_atom();
-    const int dir = data.get_pert_dir();
-    const ModuleBase::Vector3<double> q_cart = data.get_qvec(q_idx) * ucell_->G;
-
+    ModuleBase::TITLE("DFPT_Pert", "bare_dv_psi");
+    ModuleBase::timer::Scope timer("DFPT_Pert", "bare_dv_psi");
+    const int atom_idx = response.get_pert_atom();
+    const int dir = response.get_pert_dir();
+    const ModuleBase::Vector3<double> q_cart = response.get_qvec(q_idx) * ucell_->G;
     DFPT_KQ_Basis kq;
     kq.init(pw_wfc_, pw_rho_, q_cart, k_idx);
 
-    const int nbands = psi.get_nbands();
-    std::vector<std::vector<std::complex<double>>> dv_psi(nbands);
-
-    // local contribution: dVloc(r) * psi on the shared real-space grid
-    real_space_dv(q_idx, k_idx, psi, data, kq, dv_psi);
-
-    // nonlocal contribution: dVnl/dtau |psi> (per displaced atom)
+    const int nbands = psi_g.get_nbands();
+    std::vector<std::vector<std::complex<double>>> dv_psi;
+    real_space_dv(q_idx, k_idx, psi_g, response, kq, dv_psi);
+    // Preserve band indices even if the local action is missing.
+    dv_psi.resize(nbands);
     std::vector<std::vector<std::complex<double>>> dv_psi_nl;
-    dVnl_dtau(atom_idx, dir, q_cart, psi, k_idx, dv_psi_nl);
+    dVnl_dtau(atom_idx, dir, q_cart, psi_g, k_idx, dv_psi_nl);
     const int npw_kq = kq.get_npwk();
-    const std::vector<std::complex<double>> missing_rhs;
     for (int ib = 0; ib < nbands; ++ib)
     {
         const bool local_ok = has_pw_band(dv_psi, ib, npw_kq);
         const bool nonlocal_ok = has_pw_band(dv_psi_nl, ib, npw_kq);
         if (!local_ok || !nonlocal_ok)
         {
-            // Invalidate this slot, including any previous solution. Only the
-            // consumer knows whether this band contributes to the response.
-            data.set_dpsi(q_idx, k_idx, ib, missing_rhs);
+            // Occupations are known only to the consumer.
+            dv_psi[ib].clear();
             continue;
         }
         for (int ig = 0; ig < npw_kq; ++ig)
         {
             dv_psi[ib][ig] += dv_psi_nl[ib][ig];
         }
-        data.set_dpsi(q_idx, k_idx, ib, dv_psi[ib]);
     }
-    ModuleBase::timer::end("DFPT_Pert", "apply_dv");
+    return dv_psi;
 }
 
 void DFPT_Pert::build_dv_u(
