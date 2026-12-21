@@ -89,6 +89,36 @@ TEST_F(DFPT_PW_DataTest, DelegatesToQList)
     clear_qlist();
 }
 
+TEST_F(DFPT_PW_DataTest, OnlyFractionalGammaIsCanonicalizedBeforeCartesianConversion)
+{
+    using Vector = ModuleBase::Vector3<double>;
+    const Vector q_tiny(3e-11, 4e-11, 0);
+    const Vector q_diag(8e-11, 8e-11, 0);
+    const Vector q_boundary(0, 0, 1e-10);
+    const Vector q_finite(0, 0, 1e-8);
+    qlist.kvec_d = {q_tiny, q_diag, q_boundary, q_finite};
+    qlist.nkstot = 4;
+    constexpr int nk = 1;
+    constexpr int nbands = 1;
+    constexpr int npw_max = 1;
+    constexpr int nrxx = 1;
+    constexpr int nspin = 1;
+    constexpr int nat = 1;
+    data.init(&qlist, nk, nbands, npw_max, nrxx, nspin, nat, nullptr);
+    constexpr int first_q = 0;
+    const Vector q_raw = qlist.get_q(first_q);
+    EXPECT_EQ(q_raw, q_tiny);
+    const Vector gamma;
+    const Vector canonical_q[] = {gamma, q_diag, q_boundary, q_finite};
+    for (int iq = 0; iq < qlist.nkstot; ++iq)
+    {
+        const Vector q_frac = data.get_qvec(iq);
+        EXPECT_EQ(q_frac, canonical_q[iq]);
+    }
+    constexpr bool compute_q0 = true;
+    EXPECT_NO_THROW(ModuleDFPT::validate_q_ordering(qlist, compute_q0));
+}
+
 TEST_F(DFPT_PW_DataTest, AccessorsAreBoundSafe)
 {
     init_qlist();

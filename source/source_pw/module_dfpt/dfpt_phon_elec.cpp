@@ -115,35 +115,26 @@ std::complex<double> cross_sum(
     return cross;
 }
 
-/// scatter the band-ib q-carrier chi from the k+q_eff G-shell onto the rho
-/// grid and transform to real space; a carrier of the wrong shape (chi not
-/// stored for this k/band) leaves x_r zero, matching apply_d2vnl
-void scatter_chi_to_r(
-    const ModulePW::PW_Basis &pw_rho,
+/// The mixed (+q,-q) carrier always has ground-state k ordering.
+void chi_to_real(
+    const ModulePW::PW_Basis_K &wfc,
+    int ik,
     const std::vector<std::vector<std::complex<double>>> &chi,
     int nbands,
     int ib,
-    int npwk_kq,
-    const DFPT_KQ_Basis &kq,
-    std::vector<std::complex<double>> &x_r)
+    std::vector<std::complex<double>> &chi_slab)
 {
-    std::vector<std::complex<double>> x_recip(pw_rho.npw, std::complex<double>(0.0, 0.0));
-    if (static_cast<int>(chi.size()) == nbands && static_cast<int>(chi[ib].size()) == npwk_kq)
-    {
-        for (int igl = 0; igl < npwk_kq; ++igl)
-        {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                x_recip[ig_rho] = chi[ib][igl];
-            }
-        }
-        pw_rho.recip2real(x_recip.data(), x_r.data());
-    }
-    else
-    {
-        std::fill(x_r.begin(), x_r.end(), std::complex<double>(0.0, 0.0));
-    }
+    const bool band_ok = ib >= 0 && ib < nbands;
+    const bool batch_ok = band_ok && chi.size() == static_cast<size_t>(nbands);
+    const bool has_k = ik >= 0 && ik < wfc.nks;
+    const bool has_npw = has_k && wfc.npwk;
+    const int npw = has_npw ? wfc.npwk[ik] : 0;
+    const bool has_chi = batch_ok && npw > 0;
+    const bool chi_ok = has_chi && chi[ib].size() == static_cast<size_t>(npw);
+    check_fft(wfc, chi_ok, "Second-order carrier does not match the ground-state k basis.");
+    const std::complex<double> *chi_g = chi[ib].data();
+    std::complex<double> *chi_r = chi_slab.data();
+    wfc.recip2real(chi_g, chi_r, ik);
 }
 
 } // namespace
@@ -159,11 +150,15 @@ void DFPT_Phon::accumulate_electron(
 {
     ModuleBase::TITLE("DFPT_Phon", "accumulate_electron");
     ModuleBase::timer::start("DFPT_Phon", "accumulate_electron");
-    if (pert_ == nullptr || pw_rho_ == nullptr || ucell_ == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_Phon", "accumulate_electron");
-        return;
-    }
+    const ModulePW::PW_Basis_K *pw_wfc = pert_ ? pert_->get_pw_wfc() : nullptr;
+    check_pw_grids(pw_wfc, pw_rho_);
+    const bool same_grid = pw_rho_ == pert_->get_pw_rho();
+    const bool cell_ok = ucell_ && same_grid;
+    check_fft(*pw_wfc, cell_ok, "Missing cell or incompatible second-order charge grid.");
+    const int nk = psi.get_nk();
+    const int nbands = psi.get_nbands();
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc, nk, nbands, nbasis, wg);
     const int nat = ucell_->nat;
     const int nat3 = 3 * nat;
     if (accum_q_ != q_idx || dynmat_accum_.nr != nat3)
@@ -444,48 +439,37 @@ void DFPT_Phon::accum_d2_same_atom(
     }
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
-    // QE ground truth (dynmat_us.f90 + phq_init.f90): the mixed
-    // (+q, -q) second-order potential of the local part is
-    // -Omega tpiba^2 G_a G_b vloc(|G|) Re[rho(G) e^{-iG tau_s}]
-    // (integer G, no q), and the KB nonlocal part is the same-atom
-    // block deff[gammap*becp1 + becp1*gammap + alphap_a*alphap_b +
-    // alphap_b*alphap_a] with becp1/alphap/gammap all built from
-    // vkb_k and (k+G) factors (integer G, no q). The (+q,-q)
-    // dressings collapse to an integer-G carrier for every q, so
-    // this term is q-independent and must never be gated on 2q
-    // commensurability (the old gate silently dropped it for
-    // 2q not reciprocal, e.g. q=(0.25,0,0), and produced
-    // imaginary phonon branches).
-    const ModuleBase::Vector3<double> q_eff_cart(0.0, 0.0, 0.0);
+    // The two displacements carry opposite momenta, so even at finite
+    // external q the same-atom term couples states at the same k.
+    const ModulePW::PW_Basis_K &wfc = *pert_->get_pw_wfc();
+    const ModuleBase::Vector3<double> q_eff_cart;
     std::vector<std::complex<double>> dv2_r;
     pert_->d2vloc_r(atom_idx, idir, dir, dv2_r);
-    if (static_cast<int>(dv2_r.size()) != pw_rho_->nrxx)
-    {
-        dv2_r.assign(pw_rho_->nrxx, std::complex<double>(0.0, 0.0));
-    }
+    const int nrxx = pw_rho_->nrxx;
+    const bool slab_ok = nrxx >= 0 && dv2_r.size() == static_cast<size_t>(nrxx);
+    check_fft(wfc, slab_ok, "Second-order local potential does not match the FFT slab.");
     std::vector<std::vector<std::complex<double>>> chi;
     std::complex<double> d2sum(0.0, 0.0);
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> x_r(pw_rho_->nrxx);
+    std::vector<std::complex<double>> chi_r(pw_rho_->nrxx);
     for (int ik = 0; ik < nk; ++ik)
     {
         pert_->apply_d2vnl(atom_idx, idir, dir, q_eff_cart, psi, ik, chi);
-        // k+q_eff scatter map for this k (must match apply_d2vnl)
-        DFPT_KQ_Basis kq;
-        kq.init(pert_->get_pw_wfc(), pert_->get_pw_rho(), q_eff_cart, ik);
-        const int npwk_kq = kq.get_npwk();
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
             {
                 continue;
             }
-            pert_->get_pw_wfc()->recip2real(&psi(ik, ib, 0), u_r.data(), ik);
-            scatter_chi_to_r(*pw_rho_, chi, nbands, ib, npwk_kq, kq, x_r);
+            chi_to_real(wfc, ik, chi, nbands, ib, chi_r);
+            constexpr int first_g = 0;
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            std::complex<double> *psi_r = u_r.data();
+            wfc.recip2real(psi_g, psi_r, ik);
             std::complex<double> expect(0.0, 0.0);
             for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
             {
-                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * x_r[ir];
+                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * chi_r[ir];
             }
             d2sum += wg(ik, ib) * expect / static_cast<double>(pw_rho_->nxyz);
         }

@@ -248,7 +248,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_occ_kq(int q_idx)
     // QE treats the Gamma q the same way (run_nscf's lgamma_iq branch
     // skips the nscf re-diagonalization). Take the occupied states from
     // the ground-state wavefunctions directly; q != 0 keeps the nscf path.
-    const bool q_is_gamma = (q_cart.norm2() < 1.0e-12);
+    const bool q_is_gamma = is_gamma_q(q_frac);
     const ModuleBase::Matrix3 ginv = pw_wfc_->G.Inverse();
     for (int ik = 0; ik < nk; ++ik)
     {

@@ -34,10 +34,8 @@ class DFPT_Pert;
  *   - nonlocal V_nl  separable projectors from DFPT_Pert::build_vkb at
  *                    the k+q center, cached per (k,q) context
  *   - shift          -eps_n fixed before each solve
- * All transforms are phase-free on the shared FFT grid (the same
- * convention as DFPT_Pert::real_space_dv), and the k+q scatter/gather
- * goes through the (ix,iy,iz) FFT-cell reverse map (C1 finding: the rho
- * and wfc stick encodings are not interchangeable).
+ * The phase-free convolution follows the response basis. At Gamma the
+ * coefficient order is that of the ground-state wavefunctions at k.
  */
 class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
 {
@@ -63,14 +61,13 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     /// reads it for the kinetic preconditioner)
     const DFPT_KQ_Basis &basis() const { return kq_; }
 
-    void apply(const std::complex<double> *x, std::complex<double> *y) const override;
+    void apply(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const override;
 
     /// debug: <x|T + Vnl|x> without the veff convolution (design-phase
     /// validation diagnostics)
     double debug_t_vnl(const std::vector<std::complex<double>> &x) const;
 
-    /// debug: <x|V|x> through the ground-state wfc-basis k-indexed FFT
-    /// path (validation of the rho-grid scatter/gather convolution)
+    /// Local contribution to <x|V|x> in the ground-state k basis.
     double debug_v_wfc(const std::vector<std::complex<double>> &x) const;
 
   private:
@@ -84,9 +81,6 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
 
     DFPT_KQ_Basis kq_;
     double shift_ = 0.0;
-    ///< k+q list index -> rho-grid ig (-1 when the cell position carries no
-    /// rho G; cannot happen with ecutrho >= 4 ecutwfc but kept defensive)
-    std::vector<int> kq2rho_;
 
     ///< projector bookkeeping per type (mu -> (beta index, m channel))
     std::vector<std::vector<int>> mu_ib_;
@@ -95,8 +89,7 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     std::vector<std::vector<std::vector<std::complex<double>>>> vkb_cache_;
 
     ///< apply-time scratch (apply is const)
-    mutable std::vector<std::complex<double>> x_recip_;
-    mutable std::vector<std::complex<double>> x_r_;
+    mutable std::vector<std::complex<double>> psi_work_r_;
     mutable std::vector<std::complex<double>> becp_;
     mutable std::vector<std::complex<double>> dbecp_;
 
