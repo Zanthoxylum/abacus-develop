@@ -146,6 +146,32 @@ TEST_F(DFPTSessionTest, SuccessThenFailureCannotInheritComplete)
     EXPECT_EQ(read_text(root + "/" + second.run_id() + "/previous/dyn.q0"), dyn);
 }
 
+TEST_F(DFPTSessionTest, FailureIsRecordedOnce)
+{
+    ModuleDFPT::DFPT_RunSession session;
+    constexpr int writer_rank = 0;
+    error = "previous diagnostic";
+    const bool started = session.begin(root, writer_rank, &log, error);
+    ASSERT_TRUE(started) << error;
+    EXPECT_EQ(error, "");
+    const std::string startup_log = log.str();
+    const size_t startup_size = startup_log.size();
+    session.mark_failed();
+    const std::string status_text = status();
+    const std::string failure_log = log.str();
+    const size_t failure_pos = status_text.find("state Failed\nproduct_count 0");
+    const std::string status_entry = "[rank 0] DFPT session: wrote " + root + "/dfpt.status";
+    const size_t write_pos = failure_log.find(status_entry, startup_size);
+    EXPECT_NE(failure_pos, std::string::npos);
+    ASSERT_NE(write_pos, std::string::npos);
+    const size_t last_write = failure_log.rfind(status_entry);
+    EXPECT_EQ(last_write, write_pos);
+
+    session.mark_failed();
+    const std::string final_log = log.str();
+    EXPECT_EQ(final_log, failure_log);
+}
+
 TEST_F(DFPTSessionTest, UnknownProductIsPreservedAndRejected)
 {
     write_text(root + "/dyn.q0", "user data");
@@ -251,6 +277,10 @@ TEST_F(DFPTSessionTest, UnwritableManifestCannotReportCompletion)
     ASSERT_FALSE(session.commit(1, false, error));
     EXPECT_NE(error.find("Cannot commit"), std::string::npos);
     session.mark_failed();
+    const std::string trace = log.str();
+    const std::string message = "Cannot record Failed in " + root + "/dfpt.status";
+    const size_t warning = trace.find(message);
+    EXPECT_NE(warning, std::string::npos);
     const std::string diagnostic = directory + "/failure.txt";
     EXPECT_EQ(access(diagnostic.c_str(), F_OK), -1);
     EXPECT_NE(status().find("state Verified"), std::string::npos);

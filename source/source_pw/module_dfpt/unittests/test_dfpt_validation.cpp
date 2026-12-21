@@ -21,6 +21,22 @@ void expect_rejected(
 }
 } // namespace
 
+TEST(DFPTValidation, OnlyOneWorldProcessCanStartResponse)
+{
+    constexpr int single_rank = 1;
+    constexpr int two_ranks = 2;
+    constexpr int four_ranks = 4;
+    const std::string one_rank_error = ModuleDFPT::pw_rank_error(single_rank);
+    const std::string two_rank_error = ModuleDFPT::pw_rank_error(two_ranks);
+    const std::string four_rank_error = ModuleDFPT::pw_rank_error(four_ranks);
+    const size_t reason_pos = two_rank_error.find("one MPI process");
+    const size_t remedy_pos = two_rank_error.find("mpiexec -n 1");
+    EXPECT_EQ(one_rank_error, "");
+    EXPECT_NE(reason_pos, std::string::npos);
+    EXPECT_NE(remedy_pos, std::string::npos);
+    EXPECT_EQ(four_rank_error, two_rank_error);
+}
+
 TEST(DFPTValidation, UnconvergedScfCannotStartResponse)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";

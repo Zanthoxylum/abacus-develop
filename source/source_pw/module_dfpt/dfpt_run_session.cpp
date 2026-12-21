@@ -1,5 +1,10 @@
 #include "dfpt_run_session.h"
 #include "source_base/fs_compat.h"
+#ifdef __MPI
+#include "dfpt_validation.h"
+#include "source_base/parallel_cell.h"
+#include "source_base/parallel_common.h"
+#endif
 
 #include <cerrno>
 #include <climits>
@@ -66,7 +71,7 @@ void DFPT_RunSession::record_read(const std::string &path) const
     std::cout << " DFPT session: read " << path << std::endl;
     if (running_log_ != nullptr)
     {
-        (*running_log_) << " DFPT session: read " << path << std::endl;
+        (*running_log_) << " [rank " << rank_ << "] DFPT session: read " << path << std::endl;
     }
 }
 
@@ -74,7 +79,7 @@ void DFPT_RunSession::record_file(const std::string &path) const
 {
     if (running_log_ != nullptr)
     {
-        (*running_log_) << " DFPT session: wrote " << path << std::endl;
+        (*running_log_) << " [rank " << rank_ << "] DFPT session: wrote " << path << std::endl;
     }
 }
 
@@ -108,12 +113,71 @@ void DFPT_RunSession::mark_failed()
     if (rank_ == 0)
     {
         // A failed write leaves Running or Verified, both incomplete.
-        write_state("Failed", {});
+        const bool recorded = write_state("Failed", {});
+        const bool can_log = running_log_ != nullptr;
+        if (!recorded && can_log)
+        {
+            (*running_log_) << " [rank " << rank_ << "] Cannot record Failed in " << output_directory_ << "/dfpt.status"
+                            << std::endl;
+        }
     }
 }
 
 bool DFPT_RunSession::begin(
     const std::string &output_directory,
+    int rank,
+    std::ostream *running_log,
+    std::string &error)
+{
+    error.clear();
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int world_size = world.size();
+    constexpr int single_rank = 1;
+    const bool parallel = world_size > single_rank;
+    if (parallel)
+    {
+        // Reject inconsistent callers before any rank can touch the output directory.
+        const bool wrong_rank = rank != world.rank();
+        const bool busy = state_ != State::Idle;
+        const int invalid = wrong_rank || busy;
+        const int any_invalid = world.max(invalid);
+        if (any_invalid != 0)
+        {
+            error = "DFPT startup requires an idle session and the correct world rank on every process.";
+            return false;
+        }
+    }
+#endif
+
+    const bool started = begin_local(output_directory, rank, running_log, error);
+#ifdef __MPI
+    // Only the writer can fail locally after the collective preflight.
+    constexpr int writer_rank = 0;
+    const bool writer = rank == writer_rank;
+    if (parallel && writer)
+    {
+        if (started)
+        {
+            error = pw_rank_error(world_size);
+        }
+        if (!error.empty())
+        {
+            mark_failed();
+        }
+    }
+    if (parallel)
+    {
+        // Finish the writer's status update before any peer can exit.
+        Parallel_Common::bcast_string(error);
+        return error.empty();
+    }
+#endif
+    return started;
+}
+
+bool DFPT_RunSession::begin_local(
+    const std::string &output_dir,
     int rank,
     std::ostream *running_log,
     std::string &error)
@@ -131,9 +195,10 @@ bool DFPT_RunSession::begin(
         return true;
     }
     char resolved[PATH_MAX];
-    if (realpath(output_directory.c_str(), resolved) == nullptr)
+    const char *path = output_dir.c_str();
+    if (realpath(path, resolved) == nullptr)
     {
-        error = "Cannot resolve the DFPT output directory: " + output_directory;
+        error = "Cannot resolve the DFPT output directory: " + output_dir;
         return false;
     }
     output_directory_ = resolved;
@@ -155,6 +220,10 @@ bool DFPT_RunSession::begin(
         std::string state;
         std::getline(old, header);
         old >> id_key >> id >> state_key >> state;
+        if (old.is_open())
+        {
+            record_read(status_path);
+        }
         if (!old || header != "ABACUS DFPT session 1" || id_key != "run_id" || state_key != "state")
         {
             error = "Cannot establish ownership of the old status file; use a fresh output suffix: " + status_path;
@@ -175,11 +244,6 @@ bool DFPT_RunSession::begin(
             return false;
         }
         previous = saved.str();
-        std::cout << " DFPT session: read " << status_path << std::endl;
-        if (running_log_ != nullptr)
-        {
-            (*running_log_) << " DFPT session: read " << status_path << std::endl;
-        }
     }
     else if (errno != ENOENT)
     {

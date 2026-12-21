@@ -120,6 +120,13 @@ the same response report used by the Gamma solver.
 
 ## Error reporting and output generation
 
+Run PW DFPT directly or with `mpiexec -n 1`. The session checks the world
+size before ground-state setup, including when each k-point pool has
+only one process. A multi-process launch fails with status 1. If the
+session starts, rank zero archives old products and attempts to record
+`Failed` before sharing the diagnostic. A file error during startup takes
+precedence over the process-count diagnostic.
+
 `DFPT_PW::run_report()` returns the first failed solve and its diagnostic
 before any dependent response or matrix assembly. The ESolver checks this
 result and verifies the data before publication. For a known failure it
