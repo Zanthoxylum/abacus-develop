@@ -24,6 +24,27 @@
 namespace dfpt_test
 {
 
+namespace
+{
+double sample_part(unsigned &seed)
+{
+    // The original 32-bit congruential generator, retaining its high 24 bits.
+    const unsigned multiplier = 1664525u;
+    const unsigned increment = 1013904223u;
+    const double levels = 16777216.0;
+    seed = seed * multiplier + increment;
+    return ((seed >> 8) & 0xffffff) / levels * 2.0 - 1.0;
+}
+} // namespace
+
+std::complex<double> sample_pw(unsigned &seed)
+{
+    // Match the imaginary-first evaluation of the original GCC samples.
+    const double imag_part = sample_part(seed);
+    const double real_part = sample_part(seed);
+    return std::complex<double>(real_part, imag_part);
+}
+
 // nlcc Gaussian conventions of make_nlcc_two_atom_cell
 constexpr double nlcc_sigma = 1.5;        // bohr, grid-resolvable (spacing ~0.63 bohr)
 constexpr double nlcc_core_charge = 0.24; // e, integrated
