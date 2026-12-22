@@ -59,10 +59,11 @@ class DFPTRhoMixTest : public ::testing::Test
         rho_.init({1, pw_rho_.nrxx, &pw_rho_, &pw_wfc_, ucell_.G, std::string("rho_plain"), 0.4, 0.0});
     }
 
-    using Density = std::vector<std::complex<double>>;
-    static Density model_density(const Density &drho_in, const Density &target, const std::vector<double> &slope)
+    static std::vector<std::complex<double>> model_density(
+        const std::vector<std::complex<double>> &drho_in, const std::vector<std::complex<double>> &target,
+        const std::vector<double> &slope)
     {
-        Density drho_out(target.size());
+        std::vector<std::complex<double>> drho_out(target.size());
         for (size_t ig = 0; ig < target.size(); ++ig)
         {
             drho_out[ig] = slope[ig] * drho_in[ig] + (1.0 - slope[ig]) * target[ig];
@@ -268,8 +269,8 @@ TEST_F(DFPTRhoMixTest, MixDrhoKerkerStabilizesStiffModelProblem)
     data_.set_drho_g(0, 0, std::vector<std::complex<double>>(npw, std::complex<double>(0.0, 0.0)));
     for (int it = 0; it < 40; ++it)
     {
-        const Density drho_in = data_.get_drho_g(0, 0);
-        const Density drho_out = model_density(drho_in, target, stiff);
+        const std::vector<std::complex<double>> drho_in = data_.get_drho_g(0, 0);
+        const std::vector<std::complex<double>> drho_out = model_density(drho_in, target, stiff);
         data_.set_drho_g(0, 0, drho_out);
         rho_p.mix_drho(0, data_);
     }
@@ -283,8 +284,8 @@ TEST_F(DFPTRhoMixTest, MixDrhoKerkerStabilizesStiffModelProblem)
     data_.set_drho_g(0, 0, std::vector<std::complex<double>>(npw, std::complex<double>(0.0, 0.0)));
     for (int it = 0; it < 300; ++it)
     {
-        const Density drho_in = data_.get_drho_g(0, 0);
-        const Density drho_out = model_density(drho_in, target, stiff);
+        const std::vector<std::complex<double>> drho_in = data_.get_drho_g(0, 0);
+        const std::vector<std::complex<double>> drho_out = model_density(drho_in, target, stiff);
         data_.set_drho_g(0, 0, drho_out);
         rho_k.mix_drho(0, data_);
     }
@@ -333,8 +334,8 @@ TEST_F(DFPTRhoMixTest, BroydenConvergesDiagonalSystemFast)
     // run mixing iterations from the zero input; each step the model
     // rebuilds the output from the mixed input
     int n_iter = 0;
-    const Density zero_drho(npw);
-    Density rho_out = model_density(zero_drho, target, d);
+    const std::vector<std::complex<double>> zero_drho(npw);
+    std::vector<std::complex<double>> rho_out = model_density(zero_drho, target, d);
     for (int iter = 0; iter < 40; ++iter)
     {
         data_.set_drho_g(0, 0, rho_out);
@@ -345,7 +346,7 @@ TEST_F(DFPTRhoMixTest, BroydenConvergesDiagonalSystemFast)
         {
             break;
         }
-        const Density mixed = data_.get_drho_g(0, 0);
+        const std::vector<std::complex<double>> mixed = data_.get_drho_g(0, 0);
         rho_out = model_density(mixed, target, d);
     }
     // Broyden on a 3-eigenvalue diagonal system: converges dramatically
