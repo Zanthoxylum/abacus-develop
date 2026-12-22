@@ -91,11 +91,10 @@ TEST_F(DFPT_PW_DataTest, DelegatesToQList)
 
 TEST_F(DFPT_PW_DataTest, OnlyFractionalGammaIsCanonicalizedBeforeCartesianConversion)
 {
-    using Vector = ModuleBase::Vector3<double>;
-    const Vector q_tiny(3e-11, 4e-11, 0);
-    const Vector q_diag(8e-11, 8e-11, 0);
-    const Vector q_boundary(0, 0, 1e-10);
-    const Vector q_finite(0, 0, 1e-8);
+    const ModuleBase::Vector3<double> q_tiny(3e-11, 4e-11, 0);
+    const ModuleBase::Vector3<double> q_diag(8e-11, 8e-11, 0);
+    const ModuleBase::Vector3<double> q_boundary(0, 0, 1e-10);
+    const ModuleBase::Vector3<double> q_finite(0, 0, 1e-8);
     qlist.kvec_d = {q_tiny, q_diag, q_boundary, q_finite};
     qlist.nkstot = 4;
     constexpr int nk = 1;
@@ -106,13 +105,13 @@ TEST_F(DFPT_PW_DataTest, OnlyFractionalGammaIsCanonicalizedBeforeCartesianConver
     constexpr int nat = 1;
     data.init(&qlist, nk, nbands, npw_max, nrxx, nspin, nat, nullptr);
     constexpr int first_q = 0;
-    const Vector q_raw = qlist.get_q(first_q);
+    const ModuleBase::Vector3<double> q_raw = qlist.get_q(first_q);
     EXPECT_EQ(q_raw, q_tiny);
-    const Vector gamma;
-    const Vector canonical_q[] = {gamma, q_diag, q_boundary, q_finite};
+    const ModuleBase::Vector3<double> gamma;
+    const ModuleBase::Vector3<double> canonical_q[] = {gamma, q_diag, q_boundary, q_finite};
     for (int iq = 0; iq < qlist.nkstot; ++iq)
     {
-        const Vector q_frac = data.get_qvec(iq);
+        const ModuleBase::Vector3<double> q_frac = data.get_qvec(iq);
         EXPECT_EQ(q_frac, canonical_q[iq]);
     }
     constexpr bool compute_q0 = true;
