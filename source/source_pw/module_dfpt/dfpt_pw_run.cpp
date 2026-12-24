@@ -440,6 +440,7 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
         const ResponseResult result = rebuild ? pimpl_->run_non_gamma(q_idx) : pimpl_->run_q(q_idx, nullptr);
         if (!result.ok)
         {
+            pimpl_->phon_.clear_elec_dyn();
             pimpl_->data_.discard_responses();
             return result;
         }
