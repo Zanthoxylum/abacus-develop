@@ -4,10 +4,13 @@
 #include "source_base/vector3.h"
 #include "source_cell/module_symmetry/symmetry.h"
 #include "source_pw/module_dfpt/dfpt_symm.h"
+#include "source_pw/module_dfpt/dfpt_symm_q.h"
 
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <vector>
@@ -35,9 +38,19 @@ struct CrystalMesh
 
     KPairs pairs(const KPoint &q_frac) const
     {
-        const Rotation *rotations = direct_ops.data();
-        const int nops = static_cast<int>(direct_ops.size());
-        return ModuleDFPT::kq_pair_reps(lattice, rotations, nops, q_frac, k_mesh);
+        std::vector<ModuleDFPT::ModeOpImage> spatial;
+        for (const ModuleBase::Matrix3 &direct : direct_ops)
+        {
+            ModuleDFPT::ModeOpImage op;
+            const ModuleBase::Matrix3 inverse = direct.Inverse();
+            op.kg = inverse.Transpose();
+            op.image_atom = {0};
+            spatial.push_back(op);
+        }
+        const std::vector<ModuleBase::Vector3<double>> origin{{0, 0, 0}};
+        const bool use_tr = false;
+        const std::vector<ModuleDFPT::QModeOp> ops = ModuleDFPT::build_q_mode_images(spatial, origin, q_frac, use_tr);
+        return ModuleDFPT::kq_pair_reps(ops, q_frac, k_mesh);
     }
 };
 
@@ -156,6 +169,16 @@ TEST(DFPTLittleGroup, EmptyInputIsEmptyOutput)
     EXPECT_TRUE(group.empty());
 }
 
+TEST(DFPTKqPairs, FractionalResidualIncludesItsBoundary)
+{
+    const double edge = 1.0e-8;
+    const double outside = std::nextafter(edge, 1.0);
+    const double nonfinite = std::numeric_limits<double>::infinity();
+    EXPECT_TRUE(ModuleDFPT::is_integer_vec({1, -edge, edge}));
+    EXPECT_FALSE(ModuleDFPT::is_integer_vec({0, 0, outside}));
+    EXPECT_FALSE(ModuleDFPT::is_integer_vec({0, nonfinite, 0}));
+}
+
 TEST(DFPTKqPairs, GammaReproducesTheStandardIbzReduction)
 {
     // The full FCC mesh splits into the L and X stars and the Gamma singleton.
@@ -225,8 +248,8 @@ TEST(DFPTKqPairs, EmptyInputsAreEmptyOutputs)
 {
     CrystalMesh fcc = fcc_mesh();
     const KPoint gamma;
-    const int no_ops = 0;
-    const KPairs no_group = ModuleDFPT::kq_pair_reps(fcc.lattice, nullptr, no_ops, gamma, fcc.k_mesh);
+    const std::vector<ModuleDFPT::QModeOp> no_ops;
+    const KPairs no_group = ModuleDFPT::kq_pair_reps(no_ops, gamma, fcc.k_mesh);
     EXPECT_TRUE(no_group.empty());
     fcc.k_mesh.clear();
     const KPairs no_mesh = fcc.pairs(gamma);

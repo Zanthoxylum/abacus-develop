@@ -5,6 +5,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <complex>
 #include <vector>
 
@@ -45,6 +46,21 @@ ModuleDFPT::QResponseGeometry c4_geometry()
         }
     }
     return q_geometry;
+}
+
+void expect_full(const ModuleDFPT::QResponseGeometry &q_geometry, const ModuleDFPT::QResponsePlan &kq_orbits)
+{
+    EXPECT_FALSE(kq_orbits.fallback_reason.empty());
+    EXPECT_TRUE(kq_orbits.ops.empty());
+    EXPECT_TRUE(kq_orbits.rho_g_indices.empty());
+    ASSERT_EQ(kq_orbits.pairs.size(), q_geometry.full_mesh.size());
+    for (size_t k = 0; k < kq_orbits.pairs.size(); ++k)
+    {
+        EXPECT_EQ(kq_orbits.pairs[k].orbit_size, 1);
+        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.x, q_geometry.full_mesh[k].x);
+        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.y, q_geometry.full_mesh[k].y);
+        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.z, q_geometry.full_mesh[k].z);
+    }
 }
 } // namespace
 
@@ -94,17 +110,7 @@ TEST(DFPTResponseMesh, MissingRhoSupportChoosesActualFullList)
     ModuleDFPT::QResponseGeometry q_geometry = c4_geometry();
     q_geometry.rho_millers.clear();
     const ModuleDFPT::QResponsePlan kq_orbits = ModuleDFPT::make_q_response_plan(q_geometry, spatial_only);
-    EXPECT_FALSE(kq_orbits.fallback_reason.empty());
-    EXPECT_TRUE(kq_orbits.ops.empty());
-    EXPECT_TRUE(kq_orbits.rho_g_indices.empty());
-    ASSERT_EQ(kq_orbits.pairs.size(), q_geometry.full_mesh.size());
-    for (size_t k = 0; k < kq_orbits.pairs.size(); ++k)
-    {
-        EXPECT_EQ(kq_orbits.pairs[k].orbit_size, 1);
-        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.x, q_geometry.full_mesh[k].x);
-        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.y, q_geometry.full_mesh[k].y);
-        EXPECT_DOUBLE_EQ(kq_orbits.pairs[k].k_frac.z, q_geometry.full_mesh[k].z);
-    }
+    expect_full(q_geometry, kq_orbits);
 }
 
 TEST(DFPTResponseMesh, IncompatibleFftOrKMeshChoosesFullList)
@@ -156,6 +162,19 @@ TEST(DFPTResponseMesh, PureTimeReversalUsesFourteenOfTwentySevenPairs)
     }
     EXPECT_EQ(k_pair_count, 27);
     EXPECT_EQ(self_pairs, 1);
+    // The test acts on 2q. Retain the actual q in the response pair.
+    q_geometry.valence_response_cutoff = 0.6;
+    for (const double qx : {3e-9, 0.5 + 3e-9})
+    {
+        q_geometry.q = {qx, 0, 0};
+        const ModuleDFPT::QResponsePlan nearby = ModuleDFPT::make_q_response_plan(q_geometry, with_tr);
+        ASSERT_EQ(nearby.pairs.size(), 14u);
+        EXPECT_DOUBLE_EQ(nearby.pairs.front().kq_frac.x, qx);
+    }
+    q_geometry.q = {0.5 + 1e-8, 0, 0};
+    const ModuleDFPT::QResponsePlan outside = ModuleDFPT::make_q_response_plan(q_geometry, with_tr);
+    expect_full(q_geometry, outside);
+    q_geometry.valence_response_cutoff = 4;
     q_geometry.q = ModuleBase::Vector3<double>(0.173, 0.117, 0.071);
     const ModuleDFPT::QResponsePlan generic_orbits = ModuleDFPT::make_q_response_plan(q_geometry, with_tr);
     EXPECT_EQ(generic_orbits.pairs.size(), 27u);
@@ -199,4 +218,93 @@ TEST(DFPTResponseMesh, MissingAntiunitaryKImageChoosesTheCompleteList)
     EXPECT_TRUE(kq_orbits.ops.empty());
     EXPECT_EQ(kq_orbits.pairs.size(), q_geometry.full_mesh.size());
     EXPECT_FALSE(kq_orbits.fallback_reason.empty());
+}
+
+TEST(DFPTResponseMesh, NearCubicDiagonalRejectsNonclosedOperationsInEitherOrder)
+{
+    ModuleDFPT::QResponseGeometry cubic;
+    const int simple_cubic = 1;
+    ModuleSymmetry::Symmetry group;
+    group.setgroup(group.symop, group.nop, simple_cubic, nullptr);
+    ASSERT_EQ(group.nop, 48);
+    const int nat = 1;
+    const std::vector<int> fixed{0};
+    const std::vector<std::vector<int>> atom_images(group.nop, fixed);
+    cubic.positions = {{0, 0, 0}};
+    cubic.space_group =
+        ModuleDFPT::build_mode_images(cubic.lattice, group.symop, group.gtrans, atom_images, group.nop, nat);
+    const int k_side = 2;
+    cubic.full_mesh = dfpt_test::gamma_mesh(k_side, k_side, k_side);
+    for (int &n : cubic.fft_grid)
+    {
+        n = 7;
+    }
+    cubic.valence_response_cutoff = 1;
+    cubic.rho_millers = {{0, 0, 0}, {-1, 0, 0}, {0, -1, 0}, {0, 0, -1}};
+    for (int order = 0; order < 2; ++order)
+    {
+        // The two adjacent swaps pass separately, but their product fails.
+        cubic.q = {0.21, 0.2100000075, 0.210000015};
+        const ModuleDFPT::QResponsePlan near_line = ModuleDFPT::make_q_response_plan(cubic, with_tr);
+        expect_full(cubic, near_line);
+
+        cubic.q = {0.21, 0.21, 0.21};
+        const ModuleDFPT::QResponsePlan diagonal = ModuleDFPT::make_q_response_plan(cubic, with_tr);
+        ASSERT_EQ(diagonal.ops.size(), 12u);
+        std::vector<int> weights;
+        for (const ModuleDFPT::KQPair &pair : diagonal.pairs)
+        {
+            weights.push_back(pair.orbit_size);
+        }
+        std::sort(weights.begin(), weights.end());
+        const std::vector<int> expected{1, 1, 3, 3};
+        EXPECT_EQ(weights, expected);
+        cubic.q = {0.21, 0.22, 0.23};
+        const ModuleDFPT::QResponsePlan generic = ModuleDFPT::make_q_response_plan(cubic, with_tr);
+        EXPECT_EQ(generic.ops.size(), 2u);
+        EXPECT_EQ(generic.pairs.size(), 8u);
+        std::swap(cubic.full_mesh[1], cubic.full_mesh[2]);
+        std::reverse(cubic.space_group.begin(), cubic.space_group.end());
+    }
+}
+
+TEST(DFPTResponseMesh, GlideSquaredIsACellTranslation)
+{
+    ModuleDFPT::QResponseGeometry glide = c4_geometry();
+    glide.positions = {{0, 0, 0}, {0, 0, 0.5}};
+    glide.space_group.resize(2);
+    glide.space_group[0].image_atom = {0, 1};
+    ModuleDFPT::ModeOpImage &mirror = glide.space_group[1];
+    mirror.kg = {-1, 0, 0, 0, 1, 0, 0, 0, 1};
+    mirror.rot_cart = mirror.kg;
+    mirror.gtrans_frac = {0, 0, 0.5};
+    mirror.image_atom = {1, 0};
+    const ModuleDFPT::QResponsePlan plan = ModuleDFPT::make_q_response_plan(glide, with_tr);
+    ASSERT_EQ(plan.ops.size(), 4u);
+    ASSERT_EQ(plan.ops[2].density_mode_phase.size(), 2u);
+    const std::complex<double> phase = plan.ops[2].density_mode_phase[1];
+    EXPECT_NEAR(phase.real(), -1.0, 1e-12);
+    EXPECT_NEAR(phase.imag(), 0.0, 1e-12);
+    ModuleDFPT::ModeOpImage duplicate = mirror;
+    duplicate.gtrans_frac.z += 1;
+    glide.space_group.push_back(duplicate);
+    const ModuleDFPT::QResponsePlan ambiguous = ModuleDFPT::make_q_response_plan(glide, with_tr);
+    expect_full(glide, ambiguous);
+}
+
+TEST(DFPTResponseMesh, PeriodicKImagesMustBeUnique)
+{
+    ModuleDFPT::QResponseGeometry mesh = c4_geometry();
+    mesh.space_group.resize(1);
+    // Both sides of the periodic seam are equivalent. The two nearby
+    // time-reversed pairs remain distinct at the fractional tolerance.
+    mesh.full_mesh = {{4e-9, 0, 0}, {0.25, 0, 0}, {0.75, 0, 0}, {0.2500003, 0, 0}, {0.7499997, 0, 0}};
+    const ModuleDFPT::QResponsePlan plan = ModuleDFPT::make_q_response_plan(mesh, with_tr);
+    ASSERT_EQ(plan.pairs.size(), 3u);
+    EXPECT_EQ(plan.pairs[0].orbit_size, 1);
+    EXPECT_EQ(plan.pairs[1].orbit_size, 2);
+    EXPECT_EQ(plan.pairs[2].orbit_size, 2);
+    mesh.full_mesh.push_back({1, 0, 0});
+    const ModuleDFPT::QResponsePlan ambiguous = ModuleDFPT::make_q_response_plan(mesh, with_tr);
+    expect_full(mesh, ambiguous);
 }

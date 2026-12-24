@@ -10,7 +10,7 @@ namespace ModuleDFPT
 {
 namespace
 {
-bool integer(double value) { return std::isfinite(value) && std::abs(value - std::round(value)) < 1e-8; }
+bool fft_integer(double value) { return std::isfinite(value) && std::abs(value - std::round(value)) < 1e-8; }
 
 ModuleBase::Vector3<double> wrap(const ModuleBase::Vector3<double> &value)
 {
@@ -22,7 +22,61 @@ ModuleBase::Vector3<double> wrap(const ModuleBase::Vector3<double> &value)
     return folded_k;
 }
 
-bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &ops)
+// In fractional coordinates the reciprocal rotations are integer matrices.
+// A product may differ from its stored representative by a cell translation.
+bool closed_group(const std::vector<QModeOp> &ops)
+{
+    const ModuleBase::Matrix3 identity;
+    bool has_identity = false;
+    for (const QModeOp &second : ops)
+    {
+        const ModeOpImage &right = second.spatial;
+        if (!second.conjugate && right.kg == identity && is_integer_vec(right.gtrans_frac))
+        {
+            has_identity = true;
+        }
+        const ModuleBase::Matrix3 inverse = right.kg.Inverse();
+        const ModuleBase::Matrix3 direct = inverse.Transpose();
+        for (const QModeOp &first : ops)
+        {
+            const ModeOpImage &left = first.spatial;
+            const ModuleBase::Matrix3 rotation = left.kg * right.kg;
+            const ModuleBase::Vector3<double> shift = left.gtrans_frac * direct + right.gtrans_frac;
+            const bool conjugate = first.conjugate != second.conjugate;
+            const ModeOpImage *product = nullptr;
+            for (const QModeOp &op : ops)
+            {
+                if (op.conjugate != conjugate || op.spatial.kg != rotation)
+                {
+                    continue;
+                }
+                const ModuleBase::Vector3<double> delta = shift - op.spatial.gtrans_frac;
+                if (is_integer_vec(delta))
+                {
+                    if (product != nullptr)
+                    {
+                        return false;
+                    }
+                    product = &op.spatial;
+                }
+            }
+            if (product == nullptr)
+            {
+                return false;
+            }
+            for (size_t atom = 0; atom < left.image_atom.size(); ++atom)
+            {
+                if (product->image_atom[atom] != right.image_atom[left.image_atom[atom]])
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    return has_identity;
+}
+
+bool fft_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &ops)
 {
     for (const QModeOp &op : ops)
     {
@@ -32,7 +86,7 @@ bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &
             {direct.e31, direct.e32, direct.e33}};
         for (int j = 0; j < 3; ++j)
         {
-            const bool translation_fits = integer(geometry.fft_grid[j] * op.spatial.gtrans_frac[j]);
+            const bool translation_fits = fft_integer(geometry.fft_grid[j] * op.spatial.gtrans_frac[j]);
             if (!translation_fits)
             {
                 return false;
@@ -40,30 +94,10 @@ bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &
             for (int i = 0; i < 3; ++i)
             {
                 const double scale = rotation[i][j] * geometry.fft_grid[j] / geometry.fft_grid[i];
-                if (!integer(scale))
+                if (!fft_integer(scale))
                 {
                     return false;
                 }
-            }
-        }
-        const double sign = op.conjugate ? -1.0 : 1.0;
-        for (const ModuleBase::Vector3<double> &point : geometry.full_mesh)
-        {
-            const ModuleBase::Vector3<double> spatial_image = point * op.spatial.kg;
-            const ModuleBase::Vector3<double> rotated = spatial_image * sign;
-            bool found = false;
-            for (const ModuleBase::Vector3<double> &candidate : geometry.full_mesh)
-            {
-                const ModuleBase::Vector3<double> difference = rotated - candidate;
-                if (integer(difference.x) && integer(difference.y) && integer(difference.z))
-                {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found)
-            {
-                return false;
             }
         }
     }
@@ -95,9 +129,20 @@ QResponsePlan make_q_response_plan(const QResponseGeometry &geometry, bool use_t
         kq_orbits.fallback_reason = "trivial finite-q little group";
         return kq_orbits;
     }
-    if (!mesh_closed(geometry, ops))
+    if (!closed_group(ops))
     {
-        kq_orbits.fallback_reason = "k mesh or FFT grid is not closed under the little group";
+        kq_orbits.fallback_reason = "finite-q little group is not closed or has duplicate operations";
+        return kq_orbits;
+    }
+    if (!fft_closed(geometry, ops))
+    {
+        kq_orbits.fallback_reason = "FFT grid is not closed under the little group";
+        return kq_orbits;
+    }
+    std::vector<KQPair> pairs = kq_pair_reps(ops, geometry.q, geometry.full_mesh);
+    if (pairs.empty())
+    {
+        kq_orbits.fallback_reason = "missing or ambiguous k mesh images under the little group";
         return kq_orbits;
     }
     typedef std::array<int, 3> MillerIndex;
@@ -154,20 +199,9 @@ QResponsePlan make_q_response_plan(const QResponseGeometry &geometry, bool use_t
         kq_orbits.fallback_reason = "q-shifted harmonic support is not a permutation";
         return kq_orbits;
     }
-    std::vector<ModuleBase::Matrix3> direct;
-    const ModuleBase::Matrix3 inversion(-1, 0, 0, 0, -1, 0, 0, 0, -1);
-    for (const QModeOp &op : ops)
-    {
-        const ModuleBase::Matrix3 inverse = op.spatial.kg.Inverse();
-        const ModuleBase::Matrix3 direct_rotation = inverse.Transpose();
-        const ModuleBase::Matrix3 k_rotation = op.conjugate ? inversion * direct_rotation : direct_rotation;
-        direct.push_back(k_rotation);
-    }
-    const int nops = static_cast<int>(direct.size());
-    const ModuleBase::Matrix3 *const rotations = direct.data();
-    kq_orbits.pairs = kq_pair_reps(geometry.lattice, rotations, nops, geometry.q, geometry.full_mesh);
-    kq_orbits.ops = ops;
-    kq_orbits.rho_g_indices = rho_g_indices;
+    kq_orbits.pairs.swap(pairs);
+    kq_orbits.ops.swap(ops);
+    kq_orbits.rho_g_indices.swap(rho_g_indices);
     return kq_orbits;
 }
 

@@ -26,6 +26,9 @@ This can change previous finite-q results for `symmetry -1`.
   2q is a reciprocal lattice vector. With `symmetry 1`, spatial operations
   and their time-reversed partners can also preserve q. Incompatible k
   meshes, FFT grids or harmonic support trigger a full-list fallback.
+  For a fixed q, the operation table must close under composition, including
+  cell translations and atom permutations. Ambiguous k images or a failed
+  closure check restore the full list before the response NSCF solve.
   With `symmetry -1` all pairs are retained.
 - An explicit `symmetry -1` list retains its original k coordinates, order
   and weights. Each displacement converges separately. An IBZ list alone

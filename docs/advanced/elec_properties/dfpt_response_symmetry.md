@@ -32,7 +32,12 @@ quadrature weights are 1/3 and 2/3. Changing q to (⅛, 0, 0) gives
 `3/3 k pairs` even if the ground-state list still contains two points.
 
 The log also gives the unitary and antiunitary operation counts.
-If the mesh, FFT grid or active harmonic support is incompatible with the
-selected operations, the solver reports the reason and uses the full list.
+For both q and k, each fractional difference from the nearest integer
+must be at most `1e-8` in magnitude. This geometric test leaves the
+physical q supplied by the user unchanged. Near a symmetry line, some
+rotations may pass individually while their product fails. In that case
+the solver uses all k pairs with unit multiplicity and skips projection.
+The same fallback applies to ambiguous k images and incompatible FFT
+grids or harmonic support. The log reports the reason.
 These checks apply at each requested q independently. Gamma uses the
 ground-state basis and ordering.

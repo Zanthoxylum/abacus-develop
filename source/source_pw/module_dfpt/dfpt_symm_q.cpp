@@ -11,18 +11,6 @@ namespace ModuleDFPT
 {
 namespace
 {
-bool integral(const ModuleBase::Vector3<double> &value)
-{
-    for (int direction = 0; direction < 3; ++direction)
-    {
-        if (!std::isfinite(value[direction]) || std::abs(value[direction] - std::round(value[direction])) > 1.0e-8)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 ModuleBase::Vector3<double> integer_image(const ModuleBase::Vector3<double> &value)
 {
     const double x = std::round(value.x);
@@ -53,7 +41,7 @@ std::vector<QModeOp> build_q_mode_images(
             const bool conjugate = branch == 1;
             const double sign = conjugate ? -1.0 : 1.0;
             const ModuleBase::Vector3<double> shift = rotated * sign - q_fractional;
-            if (!integral(shift))
+            if (!is_integer_vec(shift))
             {
                 continue;
             }
@@ -79,7 +67,7 @@ std::vector<QModeOp> build_q_mode_images(
                 seen[image] = true;
                 const ModuleBase::Vector3<double> translation =
                     positions_fractional[atom] * direct + spatial.gtrans_frac - positions_fractional[image];
-                if (!integral(translation))
+                if (!is_integer_vec(translation))
                 {
                     return std::vector<QModeOp>();
                 }
@@ -125,7 +113,7 @@ bool build_q_harmonic_maps(
             const ModuleBase::Vector3<double> g_frac(millers[ig].x, millers[ig].y, millers[ig].z);
             const ModuleBase::Vector3<double> rotated = g_frac * op.spatial.kg;
             const ModuleBase::Vector3<double> image = rotated * sign + op.q_shift;
-            if (!integral(image))
+            if (!is_integer_vec(image))
             {
                 complete = false;
                 continue;
