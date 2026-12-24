@@ -33,53 +33,64 @@ ModuleBase::Vector3<double> integer_image(const ModuleBase::Vector3<double> &val
 } // namespace
 
 std::vector<QModeOp> build_q_mode_images(
-    const std::vector<ModeOpImage> &space_group, const std::vector<ModuleBase::Vector3<double>> &positions_fractional,
-    const ModuleBase::Vector3<double> &q_fractional)
+    const std::vector<ModeOpImage> &space_group,
+    const std::vector<ModuleBase::Vector3<double>> &positions_fractional,
+    const ModuleBase::Vector3<double> &q_fractional,
+    bool use_tr)
 {
-    std::vector<QModeOp> result;
+    std::vector<QModeOp> q_modes;
     const int nat = static_cast<int>(positions_fractional.size());
     if (nat == 0)
     {
-        return result;
+        return q_modes;
     }
+    const int branches = use_tr ? 2 : 1;
     for (const ModeOpImage &spatial : space_group)
     {
-        const ModuleBase::Vector3<double> shift = q_fractional * spatial.kg - q_fractional;
-        if (!integral(shift))
+        const ModuleBase::Vector3<double> rotated = q_fractional * spatial.kg;
+        for (int branch = 0; branch < branches; ++branch)
         {
-            continue;
-        }
-        if (static_cast<int>(spatial.image_atom.size()) != nat)
-        {
-            return std::vector<QModeOp>();
-        }
-        QModeOp op;
-        op.spatial = spatial;
-        op.q_shift = integer_image(shift);
-        op.density_mode_phase.resize(nat);
-        const ModuleBase::Matrix3 direct = spatial.kg.Inverse().Transpose();
-        std::vector<bool> seen(nat, false);
-        for (int atom = 0; atom < nat; ++atom)
-        {
-            const int image = spatial.image_atom[atom];
-            if (image < 0 || image >= nat || seen[image])
+            const bool conjugate = branch == 1;
+            const double sign = conjugate ? -1.0 : 1.0;
+            const ModuleBase::Vector3<double> shift = rotated * sign - q_fractional;
+            if (!integral(shift))
+            {
+                continue;
+            }
+            if (static_cast<int>(spatial.image_atom.size()) != nat)
             {
                 return std::vector<QModeOp>();
             }
-            seen[image] = true;
-            const ModuleBase::Vector3<double> translation =
-                positions_fractional[atom] * direct + spatial.gtrans_frac - positions_fractional[image];
-            if (!integral(translation))
+            QModeOp op;
+            op.spatial = spatial;
+            op.conjugate = conjugate;
+            op.q_shift = integer_image(shift);
+            op.density_mode_phase.resize(nat);
+            const ModuleBase::Matrix3 inverse = spatial.kg.Inverse();
+            const ModuleBase::Matrix3 direct = inverse.Transpose();
+            std::vector<bool> seen(nat, false);
+            for (int atom = 0; atom < nat; ++atom)
             {
-                return std::vector<QModeOp>();
+                const int image = spatial.image_atom[atom];
+                if (image < 0 || image >= nat || seen[image])
+                {
+                    return std::vector<QModeOp>();
+                }
+                seen[image] = true;
+                const ModuleBase::Vector3<double> translation =
+                    positions_fractional[atom] * direct + spatial.gtrans_frac - positions_fractional[image];
+                if (!integral(translation))
+                {
+                    return std::vector<QModeOp>();
+                }
+                const ModuleBase::Vector3<double> cell = integer_image(translation);
+                const double argument = ModuleBase::TWO_PI * (q_fractional * cell);
+                op.density_mode_phase[atom] = std::polar(1.0, argument);
             }
-            const ModuleBase::Vector3<double> cell = integer_image(translation);
-            const double argument = ModuleBase::TWO_PI * (q_fractional * cell);
-            op.density_mode_phase[atom] = std::polar(1.0, argument);
+            q_modes.push_back(op);
         }
-        result.push_back(op);
     }
-    return result;
+    return q_modes;
 }
 
 bool build_q_harmonic_maps(
@@ -108,10 +119,12 @@ bool build_q_harmonic_maps(
         op.harmonic_image.assign(size, -1);
         op.harmonic_phase.assign(size, std::complex<double>());
         std::vector<bool> seen(size, false);
+        const double sign = op.conjugate ? -1.0 : 1.0;
         for (int ig = 0; ig < size; ++ig)
         {
-            const ModuleBase::Vector3<double> source(millers[ig].x, millers[ig].y, millers[ig].z);
-            const ModuleBase::Vector3<double> image = source * op.spatial.kg + op.q_shift;
+            const ModuleBase::Vector3<double> g_frac(millers[ig].x, millers[ig].y, millers[ig].z);
+            const ModuleBase::Vector3<double> rotated = g_frac * op.spatial.kg;
+            const ModuleBase::Vector3<double> image = rotated * sign + op.q_shift;
             if (!integral(image))
             {
                 complete = false;
@@ -188,8 +201,9 @@ void project_q_drho_modes(
                     {
                         const int dest_mode = 3 * target_atom + direction;
                         const int src_mode = 3 * atom + source_direction;
-                        sym_drho_g[dest_mode][image] +=
-                            rotation[direction][source_direction] * phase * drho_g[src_mode][ig];
+                        const std::complex<double> drho_src = drho_g[src_mode][ig];
+                        const std::complex<double> drho_op = op.conjugate ? std::conj(drho_src) : drho_src;
+                        sym_drho_g[dest_mode][image] += rotation[direction][source_direction] * phase * drho_op;
                     }
                 }
             }
@@ -225,12 +239,14 @@ void reconstruct_q_matrix(const std::vector<QModeOp> &ops, ModuleBase::ComplexMa
                 const int target_column_atom = op.spatial.image_atom[column / 3];
                 const std::complex<double> phase =
                     std::conj(op.density_mode_phase[row / 3]) * op.density_mode_phase[column / 3];
+                const std::complex<double> matrix_src = original(row, column);
+                const std::complex<double> matrix_op = op.conjugate ? std::conj(matrix_src) : matrix_src;
                 for (int i = 0; i < 3; ++i)
                 {
                     for (int j = 0; j < 3; ++j)
                     {
                         matrix(3 * target_row_atom + i, 3 * target_column_atom + j) +=
-                            weight * phase * rotation[i][row % 3] * rotation[j][column % 3] * original(row, column);
+                            weight * phase * rotation[i][row % 3] * rotation[j][column % 3] * matrix_op;
                     }
                 }
             }

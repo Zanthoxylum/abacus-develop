@@ -45,6 +45,7 @@ class DFPTResponseTest : public ::testing::Test
     DFPT_PW::Impl &impl();
     DFPT_PW_Data &data();
     void prepare_joint_response();
+    void set_tr_mesh(double q_frac);
     DFPT_PW::ResponseResult run_finite_q();
     DFPT_PW::ResponseResult run_gamma_disp();
     DFPT_PW::ResponseResult run_gamma_field();

@@ -92,4 +92,35 @@ TEST_F(DFPTResponseTest, FiniteQRejectsOuterBudgetExhaustion)
     EXPECT_TRUE(data().get_vsc_r(first_atom, x_dir).empty());
 }
 
+void DFPTResponseTest::set_tr_mesh(double q_frac)
+{
+    ModuleSymmetry::Symmetry::symm_flag = 0;
+    cell_.atoms[0].taud.resize(1);
+    impl().qlist_.kvec_d[finite_q_idx] = ModuleBase::Vector3<double>(q_frac, 0, 0);
+    impl().full_kmesh_fractional_ = {{0, 0, 0}, {1.0 / 3.0, 0, 0}, {2.0 / 3.0, 0, 0}};
+}
+
+TEST_F(DFPTResponseTest, TimeReversalSolvesOnlyTwoPairsAtTheBoundary)
+{
+    const double zone_edge = 0.5;
+    set_tr_mesh(zone_edge);
+    const DFPT_PW::ResponseResult q_status = run_finite_q();
+    ASSERT_TRUE(q_status.ok) << q_status.message;
+    for (int dir = 0; dir < 3; ++dir)
+    {
+        EXPECT_EQ(data().get_dpsi_disp(first_atom, dir).size(), 2u);
+    }
+}
+
+TEST_F(DFPTResponseTest, TimeReversalKeepsAllPairsAtGenericQ)
+{
+    const double generic_q = 0.125;
+    set_tr_mesh(generic_q);
+    const DFPT_PW::ResponseResult q_status = run_finite_q();
+    ASSERT_TRUE(q_status.ok) << q_status.message;
+    for (int dir = 0; dir < 3; ++dir)
+    {
+        EXPECT_EQ(data().get_dpsi_disp(first_atom, dir).size(), 3u);
+    }
+}
 } // namespace ModuleDFPT

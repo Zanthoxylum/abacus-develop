@@ -22,9 +22,11 @@ must pass the insulating-gap check before any displacement is solved.
 This can change previous finite-q results for `symmetry -1`.
 
 - On a uniform Monkhorst-Pack mesh the displacements share one response
-  history. With `symmetry 1` the unitary little group can reduce the list
-  of k pairs. Incompatible k meshes, FFT grids or harmonic support trigger
-  a full-list fallback. Both `symmetry 0` and `symmetry -1` use all pairs.
+  history. With `symmetry 0`, time reversal can reduce the k list when
+  2q is a reciprocal lattice vector. With `symmetry 1`, spatial operations
+  and their time-reversed partners can also preserve q. Incompatible k
+  meshes, FFT grids or harmonic support trigger a full-list fallback.
+  With `symmetry -1` all pairs are retained.
 - An explicit `symmetry -1` list retains its original k coordinates, order
   and weights. Each displacement converges separately. An IBZ list alone
   cannot supply the original mesh required for `symmetry 0` or `1`.
@@ -101,13 +103,13 @@ discard valid small residuals and prevent a tight solve from converging.
 The existing 1e-5 requests retain their previous arithmetic. A 200-dimensional
 analytic-spectrum test checks a 1e-12 target without a full-space Ritz solve.
 
-`dfpt_symm_q` selects the unitary little group and maps signed Miller
-rows as `G' = G*S^-T + (q*S^-T-q)`. The spatial carrier phase and atom
-cell-translation phases are paired: density columns transform as
-`T_g F U_g^dagger`, while complex bilinears transform as `U_g M U_g^dagger`.
-The active harmonic support must be closed under every selected operation;
-missing harmonics trigger a complete response list, with no modulo aliasing.
-Time reversal is not implicit in this table. Analytic tests cover boundary-q
+`dfpt_symm_q` maps signed Miller rows as
+`G' = s*G*S^-T + (s*q*S^-T-q)`. The sign is +1 for a spatial operation
+and -1 for its time-reversed partner. The latter conjugates the input
+coefficients before the spatial action on densities and bilinears.
+The active harmonic support must be closed under every selected operation.
+Missing harmonics trigger a complete response list without modulo aliasing.
+Analytic tests cover boundary-q
 Gaussian derivatives, fractional translations modulo a lattice vector,
 hexagonal K with complex cell phases, and complex matrix cross blocks.
 
@@ -117,7 +119,9 @@ the analytic GGA kernel accepts that basis explicitly while retaining its
 GS kernel fields. Gamma continues to use the original GS basis and band
 ordering. The `si_q_unitary` regression at the Si L point compares the
 four representative response pairs with an independent eight-pair solve
-using `symmetry 0`. Analytic GGA requires Libxc. The existing amplitude
+using `symmetry 0`. In `sic_q_tr`, pure time reversal reduces three
+finite-q pairs to two. The reference uses the complete `symmetry -1` list.
+Analytic GGA requires Libxc. The existing amplitude
 finite-difference fallback supports LDA.
 
 Each finite-q NSCF solve retains up to the requested ground-state band

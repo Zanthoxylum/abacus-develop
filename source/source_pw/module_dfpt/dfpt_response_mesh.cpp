@@ -14,19 +14,20 @@ bool integer(double value) { return std::isfinite(value) && std::abs(value - std
 
 ModuleBase::Vector3<double> wrap(const ModuleBase::Vector3<double> &value)
 {
-    ModuleBase::Vector3<double> result = value;
+    ModuleBase::Vector3<double> folded_k = value;
     for (int i = 0; i < 3; ++i)
     {
-        result[i] -= std::floor(result[i] + 1e-9);
+        folded_k[i] -= std::floor(folded_k[i] + 1e-9);
     }
-    return result;
+    return folded_k;
 }
 
 bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &ops)
 {
     for (const QModeOp &op : ops)
     {
-        const ModuleBase::Matrix3 direct = op.spatial.kg.Inverse().Transpose();
+        const ModuleBase::Matrix3 inverse = op.spatial.kg.Inverse();
+        const ModuleBase::Matrix3 direct = inverse.Transpose();
         const double rotation[3][3] = {{direct.e11, direct.e12, direct.e13}, {direct.e21, direct.e22, direct.e23},
             {direct.e31, direct.e32, direct.e33}};
         for (int j = 0; j < 3; ++j)
@@ -45,9 +46,11 @@ bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &
                 }
             }
         }
+        const double sign = op.conjugate ? -1.0 : 1.0;
         for (const ModuleBase::Vector3<double> &point : geometry.full_mesh)
         {
-            const ModuleBase::Vector3<double> rotated = point * op.spatial.kg;
+            const ModuleBase::Vector3<double> spatial_image = point * op.spatial.kg;
+            const ModuleBase::Vector3<double> rotated = spatial_image * sign;
             bool found = false;
             for (const ModuleBase::Vector3<double> &candidate : geometry.full_mesh)
             {
@@ -68,7 +71,7 @@ bool mesh_closed(const QResponseGeometry &geometry, const std::vector<QModeOp> &
 }
 } // namespace
 
-QResponsePlan make_q_response_plan(const QResponseGeometry &geometry)
+QResponsePlan make_q_response_plan(const QResponseGeometry &geometry, bool use_tr)
 {
     QResponsePlan kq_orbits;
     kq_orbits.full_mesh_size = static_cast<int>(geometry.full_mesh.size());
@@ -81,15 +84,15 @@ QResponsePlan make_q_response_plan(const QResponseGeometry &geometry)
         pair.orbit_size = 1;
         kq_orbits.pairs.push_back(pair);
     }
-    std::vector<QModeOp> ops = build_q_mode_images(geometry.space_group, geometry.positions, geometry.q);
+    std::vector<QModeOp> ops = build_q_mode_images(geometry.space_group, geometry.positions, geometry.q, use_tr);
     if (ops.empty())
     {
-        kq_orbits.fallback_reason = "no valid unitary mode-action table";
+        kq_orbits.fallback_reason = "no valid finite-q mode-action table";
         return kq_orbits;
     }
     if (ops.size() == 1)
     {
-        kq_orbits.fallback_reason = "trivial unitary little group";
+        kq_orbits.fallback_reason = "trivial finite-q little group";
         return kq_orbits;
     }
     if (!mesh_closed(geometry, ops))
@@ -152,11 +155,13 @@ QResponsePlan make_q_response_plan(const QResponseGeometry &geometry)
         return kq_orbits;
     }
     std::vector<ModuleBase::Matrix3> direct;
+    const ModuleBase::Matrix3 inversion(-1, 0, 0, 0, -1, 0, 0, 0, -1);
     for (const QModeOp &op : ops)
     {
         const ModuleBase::Matrix3 inverse = op.spatial.kg.Inverse();
         const ModuleBase::Matrix3 direct_rotation = inverse.Transpose();
-        direct.push_back(direct_rotation);
+        const ModuleBase::Matrix3 k_rotation = op.conjugate ? inversion * direct_rotation : direct_rotation;
+        direct.push_back(k_rotation);
     }
     const int nops = static_cast<int>(direct.size());
     const ModuleBase::Matrix3 *const rotations = direct.data();
