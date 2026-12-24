@@ -22,6 +22,13 @@
 #include <complex>
 #include <vector>
 
+namespace
+{
+const int only_q = 0;
+const int only_k = 0;
+const int first_band = 0;
+} // namespace
+
 class DFPTRhoTest : public ::testing::Test
 {
   protected:
@@ -29,6 +36,7 @@ class DFPTRhoTest : public ::testing::Test
     UnitCell ucell_;
     ModulePW::PW_Basis pw_rho_;
     ModulePW::PW_Basis_K pw_wfc_;
+    ModuleDFPT::DFPT_KQ_Basis kq_;
     ModuleCell::QList qlist_;
     ModuleDFPT::DFPT_PW_Data data_;
     ModuleBase::Vector3<double> q_cart_;
@@ -56,6 +64,7 @@ class DFPTRhoTest : public ::testing::Test
     void SetupRho(const ModuleBase::Vector3<double> &k_d, const ModuleBase::Vector3<double> &q_d)
     {
         dfpt_test::setup_bases(pw_rho_, pw_wfc_, qlist_, data_, ucell_, k_d, q_d, nbands_, q_cart_);
+        kq_.init(&pw_wfc_, &pw_rho_, q_cart_, only_k);
         rho_.init({1, pw_rho_.nrxx, &pw_rho_, &pw_wfc_, ucell_.G, std::string("rho_plain"), 0.4, 0.0});
     }
 
@@ -111,31 +120,6 @@ class DFPTRhoTest : public ::testing::Test
         wg(0, 1) = 0.0;
         rho_.compute_drho(psi, wg, 0, data_);
     }
-
-    // Each test starts at its original position in the default linked run.
-    void fill_states(
-        psi::Psi<std::complex<double>> &psi, std::vector<std::vector<std::vector<std::complex<double>>>> &dpsi,
-        unsigned seed)
-    {
-        psi::Psi<std::complex<double>> p(1, nbands_, pw_wfc_.npwk_max, pw_wfc_.npwk[0], true);
-        ModuleDFPT::DFPT_KQ_Basis kq;
-        kq.init(&pw_wfc_, &pw_rho_, q_cart_, 0);
-        dpsi.assign(1, std::vector<std::vector<std::complex<double>>>(nbands_));
-        for (int ib = 0; ib < nbands_; ++ib)
-        {
-            for (int igl = 0; igl < pw_wfc_.npwk[0]; ++igl)
-            {
-                p(0, ib, igl) = dfpt_test::sample_pw(seed);
-            }
-            dpsi[0][ib].assign(kq.get_npwk(), std::complex<double>(0.0, 0.0));
-            for (int igl = 0; igl < kq.get_npwk(); ++igl)
-            {
-                dpsi[0][ib][igl] = dfpt_test::sample_pw(seed);
-            }
-            data_.set_dpsi(0, 0, ib, dpsi[0][ib]);
-        }
-        psi = p;
-    }
 };
 
 TEST_F(DFPTRhoTest, EqualOccupationSubspaceRotationPreservesTheDensity)
@@ -143,10 +127,14 @@ TEST_F(DFPTRhoTest, EqualOccupationSubspaceRotationPreservesTheDensity)
     // Rotate both occupied legs by a complex unitary matrix. Independent
     // per-band phases are a weaker test: they cannot detect a loss of the
     // cross-band cancellations required in a degenerate occupied space.
-    psi::Psi<std::complex<double>> states;
-    std::vector<std::vector<std::vector<std::complex<double>>>> responses;
+    const int npw_kq = kq_.get_npwk();
     const unsigned pw_seed = 20260815u;
-    fill_states(states, responses, pw_seed);
+    psi::Psi<std::complex<double>> states = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
+    const int second_band = 1;
+    const std::vector<std::complex<double>> first_dpsi = data_.get_dpsi(only_q, only_k, first_band);
+    const std::vector<std::complex<double>> second_dpsi = data_.get_dpsi(only_q, only_k, second_band);
+    ASSERT_EQ(first_dpsi.size(), second_dpsi.size());
+    ASSERT_EQ(first_dpsi.size(), static_cast<size_t>(npw_kq));
     ModuleBase::matrix weights(1, nbands_);
     weights(0, 0) = 1.0;
     weights(0, 1) = 1.0;
@@ -162,13 +150,13 @@ TEST_F(DFPTRhoTest, EqualOccupationSubspaceRotationPreservesTheDensity)
     }
     for (int band = 0; band < nbands_; ++band)
     {
-        std::vector<std::complex<double>> rotated(responses[0][band].size());
+        std::vector<std::complex<double>> rotated(npw_kq);
         for (size_t ig = 0; ig < rotated.size(); ++ig)
         {
-            rotated[ig] = band == 0 ? inverse_root_two * (responses[0][0][ig] + imaginary * responses[0][1][ig])
-                                    : inverse_root_two * (imaginary * responses[0][0][ig] + responses[0][1][ig]);
+            rotated[ig] = band == first_band ? inverse_root_two * (first_dpsi[ig] + imaginary * second_dpsi[ig])
+                                             : inverse_root_two * (imaginary * first_dpsi[ig] + second_dpsi[ig]);
         }
-        data_.set_dpsi(0, 0, band, rotated);
+        data_.set_dpsi(only_q, only_k, band, rotated);
     }
     rho_.compute_drho(states, weights, 0, data_);
     const std::vector<std::complex<double>> actual = data_.get_drho_g(0, 0);
@@ -187,28 +175,19 @@ TEST_F(DFPTRhoTest, EqualOccupationSubspaceRotationPreservesTheDensity)
 
 TEST_F(DFPTRhoTest, ComputeDrhoMatchesBruteForceGSpace)
 {
-    psi::Psi<std::complex<double>> psi;
-    std::vector<std::vector<std::vector<std::complex<double>>>> dpsi;
+    const int npw_kq = kq_.get_npwk();
     const unsigned pw_seed = 296522271u;
-    fill_states(psi, dpsi, pw_seed);
+    const psi::Psi<std::complex<double>> psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
     const double occupation = 1.0;
     occupied_drho(psi, occupation);
     const std::vector<std::complex<double>> drho_g = data_.get_drho_g(0, 0);
     ASSERT_EQ(drho_g.size(), static_cast<size_t>(pw_rho_.npw));
 
-    // enumerate the occupied-band coefficient list G -> c (PW_Basis_K::gcar
-    // is per-k: entry igl pairs with psi(0,0,igl)) and the k+q list
-    std::vector<ModuleBase::Vector3<double>> glist;
-    std::vector<std::complex<double>> clist;
-    for (int igl = 0; igl < pw_wfc_.npwk[0]; ++igl)
-    {
-        glist.push_back(pw_wfc_.gcar[igl]);
-        clist.push_back(psi(0, 0, igl));
-    }
-    ModuleDFPT::DFPT_KQ_Basis kq;
-    kq.init(&pw_wfc_, &pw_rho_, q_cart_, 0);
-    const std::vector<std::complex<double>> dvec = data_.get_dpsi(0, 0, 0);
+    // At k index zero, gcar[ig] pairs directly with the occupied coefficient.
+    const std::vector<std::complex<double>> dvec = data_.get_dpsi(only_q, only_k, first_band);
+    ASSERT_EQ(dvec.size(), static_cast<size_t>(npw_kq));
 
+    const double g_tol = 1.0e-6;
     double err2 = 0.0;
     double ref2 = 0.0;
     for (int ig = 0; ig < pw_rho_.npw; ++ig)
@@ -228,16 +207,19 @@ TEST_F(DFPTRhoTest, ComputeDrhoMatchesBruteForceGSpace)
         // 2 sits in the band weight w1 = 2 w / omega (the QE incdrhoscf
         // convention, a915352cd), brute-forced over the lists
         std::complex<double> aref(0.0, 0.0);
-        for (int jgl = 0; jgl < kq.get_npwk(); ++jgl)
+        for (int jgl = 0; jgl < npw_kq; ++jgl)
         {
-            const ModuleBase::Vector3<double> gq = kq.get_gcar(jgl);
-            for (size_t j = 0; j < glist.size(); ++j)
+            const ModuleBase::Vector3<double> source_g = kq_.get_gcar(jgl) - delta;
+            for (int j = 0; j < pw_wfc_.npwk[only_k]; ++j)
             {
-                if (std::abs(glist[j].x - (gq.x - delta.x)) < 1.0e-6 &&
-                    std::abs(glist[j].y - (gq.y - delta.y)) < 1.0e-6 &&
-                    std::abs(glist[j].z - (gq.z - delta.z)) < 1.0e-6)
+                const ModuleBase::Vector3<double> mismatch = pw_wfc_.gcar[j] - source_g;
+                const bool same_x = std::abs(mismatch.x) < g_tol;
+                const bool same_y = std::abs(mismatch.y) < g_tol;
+                const bool same_z = std::abs(mismatch.z) < g_tol;
+                if (same_x && same_y && same_z)
                 {
-                    aref += std::conj(clist[j]) * dvec[jgl];
+                    const std::complex<double> coeff = psi(only_k, first_band, j);
+                    aref += std::conj(coeff) * dvec[jgl];
                     break;
                 }
             }
@@ -251,10 +233,9 @@ TEST_F(DFPTRhoTest, ComputeDrhoMatchesBruteForceGSpace)
 
 TEST_F(DFPTRhoTest, ComputeDrhoRealSpaceMatchesDirectSum)
 {
-    psi::Psi<std::complex<double>> psi;
-    std::vector<std::vector<std::vector<std::complex<double>>>> dpsi;
+    const int npw_kq = kq_.get_npwk();
     const unsigned pw_seed = 3155337327u;
-    fill_states(psi, dpsi, pw_seed);
+    const psi::Psi<std::complex<double>> psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
     const double occupation = 1.0;
     occupied_drho(psi, occupation);
     const std::vector<double> drho_r = data_.get_drho_r(0, 0);
@@ -263,22 +244,9 @@ TEST_F(DFPTRhoTest, ComputeDrhoRealSpaceMatchesDirectSum)
     // direct real-space sums u(r) = sum c_G e^{i 2pi G.r} at sample points;
     // PW_Basis_K::gcar is a per-k array indexed by ik*npwk_max + igl, so for
     // k=0 the entry igl pairs directly with the coefficient psi(0,0,igl)
-    std::vector<ModuleBase::Vector3<double>> glist;
-    std::vector<std::complex<double>> clist;
-    for (int igl = 0; igl < pw_wfc_.npwk[0]; ++igl)
-    {
-        glist.push_back(pw_wfc_.gcar[igl]);
-        clist.push_back(psi(0, 0, igl));
-    }
-    ModuleDFPT::DFPT_KQ_Basis kq;
-    kq.init(&pw_wfc_, &pw_rho_, q_cart_, 0);
-    std::vector<ModuleBase::Vector3<double>> dgl;
-    std::vector<std::complex<double>> dcl;
-    for (int jgl = 0; jgl < kq.get_npwk(); ++jgl)
-    {
-        dgl.push_back(kq.get_gcar(jgl));
-        dcl.push_back(data_.get_dpsi(0, 0, 0)[jgl]);
-    }
+    const std::vector<ModuleBase::Vector3<double>> &dgl = kq_.get_gcar_all();
+    const std::vector<std::complex<double>> dcl = data_.get_dpsi(only_q, only_k, first_band);
+    ASSERT_EQ(dcl.size(), dgl.size());
 
     const int samples[5][3] = {{0, 0, 0}, {1, 0, 0}, {0, 2, 0}, {0, 0, 3}, {2, 1, 1}};
     // cartesian grid point: r = (fx,fy,fz) . latvec (row-vector convention)
@@ -292,10 +260,13 @@ TEST_F(DFPTRhoTest, ComputeDrhoRealSpaceMatchesDirectSum)
         const double fz = static_cast<double>(iz) / pw_rho_.nz;
         const ModuleBase::Vector3<double> r_cart = ModuleBase::Vector3<double>(fx, fy, fz) * latvec_;
         std::complex<double> u(0.0, 0.0);
-        for (size_t j = 0; j < glist.size(); ++j)
+        for (int j = 0; j < pw_wfc_.npwk[only_k]; ++j)
         {
-            const double ph = ModuleBase::TWO_PI * (glist[j] * r_cart);
-            u += clist[j] * std::complex<double>(std::cos(ph), std::sin(ph));
+            const double ph = ModuleBase::TWO_PI * (pw_wfc_.gcar[j] * r_cart);
+            const std::complex<double> coeff = psi(only_k, first_band, j);
+            const double phase_cos = std::cos(ph);
+            const double phase_sin = std::sin(ph);
+            u += coeff * std::complex<double>(phase_cos, phase_sin);
         }
         std::complex<double> du(0.0, 0.0);
         for (size_t j = 0; j < dgl.size(); ++j)
@@ -318,10 +289,9 @@ TEST_F(DFPTRhoTest, ChargeConservationAtGamma)
 {
     const ModuleBase::Vector3<double> gamma;
     SetupRho(gamma, gamma);
-    psi::Psi<std::complex<double>> psi;
-    std::vector<std::vector<std::vector<std::complex<double>>>> responses;
+    const int npw_kq = kq_.get_npwk();
     const unsigned pw_seed = 2615431871u;
-    fill_states(psi, responses, pw_seed);
+    const psi::Psi<std::complex<double>> psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
     const double occupation = 2.0;
     occupied_drho(psi, occupation);
     const std::vector<std::complex<double>> drho_g = data_.get_drho_g(0, 0);

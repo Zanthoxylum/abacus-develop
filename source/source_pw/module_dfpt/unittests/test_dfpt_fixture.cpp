@@ -35,7 +35,6 @@ double sample_part(unsigned &seed)
     seed = seed * multiplier + increment;
     return ((seed >> 8) & 0xffffff) / levels * 2.0 - 1.0;
 }
-} // namespace
 
 std::complex<double> sample_pw(unsigned &seed)
 {
@@ -43,6 +42,36 @@ std::complex<double> sample_pw(unsigned &seed)
     const double imag_part = sample_part(seed);
     const double real_part = sample_part(seed);
     return std::complex<double>(real_part, imag_part);
+}
+
+} // namespace
+
+psi::Psi<std::complex<double>> sample_states(
+    const ModulePW::PW_Basis_K &pw_wfc,
+    int npw_kq,
+    int nbands,
+    ModuleDFPT::DFPT_PW_Data &response,
+    unsigned seed)
+{
+    const int nk = 1;
+    const int ik = 0;
+    const int iq = 0;
+    const bool k_first = true;
+    psi::Psi<std::complex<double>> states(nk, nbands, pw_wfc.npwk_max, pw_wfc.npwk[ik], k_first);
+    std::vector<std::complex<double>> dpsi(npw_kq);
+    for (int ib = 0; ib < nbands; ++ib)
+    {
+        for (int ig = 0; ig < pw_wfc.npwk[ik]; ++ig)
+        {
+            states(ik, ib, ig) = sample_pw(seed);
+        }
+        for (std::complex<double> &coeff : dpsi)
+        {
+            coeff = sample_pw(seed);
+        }
+        response.set_dpsi(iq, ik, ib, dpsi);
+    }
+    return states;
 }
 
 // nlcc Gaussian conventions of make_nlcc_two_atom_cell

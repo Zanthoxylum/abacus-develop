@@ -29,6 +29,7 @@ class DFPTRhoMixTest : public ::testing::Test
     UnitCell ucell_;
     ModulePW::PW_Basis pw_rho_;
     ModulePW::PW_Basis_K pw_wfc_;
+    ModuleDFPT::DFPT_KQ_Basis kq_;
     ModuleCell::QList qlist_;
     ModuleDFPT::DFPT_PW_Data data_;
     ModuleBase::Vector3<double> q_cart_;
@@ -56,6 +57,8 @@ class DFPTRhoMixTest : public ::testing::Test
     void SetupRho(const ModuleBase::Vector3<double> &k_d, const ModuleBase::Vector3<double> &q_d)
     {
         dfpt_test::setup_bases(pw_rho_, pw_wfc_, qlist_, data_, ucell_, k_d, q_d, nbands_, q_cart_);
+        const int ik = 0;
+        kq_.init(&pw_wfc_, &pw_rho_, q_cart_, ik);
         rho_.init({1, pw_rho_.nrxx, &pw_rho_, &pw_wfc_, ucell_.G, std::string("rho_plain"), 0.4, 0.0});
     }
 
@@ -70,39 +73,13 @@ class DFPTRhoMixTest : public ::testing::Test
         }
         return drho_out;
     }
-
-    // Each test starts at its original position in the default linked run.
-    void fill_states(
-        psi::Psi<std::complex<double>> &psi, std::vector<std::vector<std::vector<std::complex<double>>>> &dpsi,
-        unsigned seed)
-    {
-        psi::Psi<std::complex<double>> p(1, nbands_, pw_wfc_.npwk_max, pw_wfc_.npwk[0], true);
-        ModuleDFPT::DFPT_KQ_Basis kq;
-        kq.init(&pw_wfc_, &pw_rho_, q_cart_, 0);
-        dpsi.assign(1, std::vector<std::vector<std::complex<double>>>(nbands_));
-        for (int ib = 0; ib < nbands_; ++ib)
-        {
-            for (int igl = 0; igl < pw_wfc_.npwk[0]; ++igl)
-            {
-                p(0, ib, igl) = dfpt_test::sample_pw(seed);
-            }
-            dpsi[0][ib].assign(kq.get_npwk(), std::complex<double>(0.0, 0.0));
-            for (int igl = 0; igl < kq.get_npwk(); ++igl)
-            {
-                dpsi[0][ib][igl] = dfpt_test::sample_pw(seed);
-            }
-            data_.set_dpsi(0, 0, ib, dpsi[0][ib]);
-        }
-        psi = p;
-    }
 };
 
 TEST_F(DFPTRhoMixTest, MixDrhoFirstStepIsScaledOutput)
 {
-    psi::Psi<std::complex<double>> psi;
-    std::vector<std::vector<std::vector<std::complex<double>>>> dpsi;
+    const int npw_kq = kq_.get_npwk();
     const unsigned pw_seed = 1651368103u;
-    fill_states(psi, dpsi, pw_seed);
+    const psi::Psi<std::complex<double>> psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
     ModuleBase::matrix wg(1, nbands_);
     wg(0, 0) = 1.0;
     wg(0, 1) = 0.0;
@@ -132,10 +109,9 @@ TEST_F(DFPTRhoMixTest, MixDrhoSecondStepCombinesCorrectly)
         {
             SetupRho(k_d_, q_d_);
         }
-        psi::Psi<std::complex<double>> psi;
-        std::vector<std::vector<std::vector<std::complex<double>>>> dpsi;
+        const int npw_kq = kq_.get_npwk();
         const unsigned pw_seed = 2480896247u;
-        fill_states(psi, dpsi, pw_seed);
+        psi::Psi<std::complex<double>> psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, pw_seed);
         ModuleBase::matrix wg(1, nbands_);
         wg(0, 0) = 1.0;
         wg(0, 1) = 0.0;
@@ -145,8 +121,7 @@ TEST_F(DFPTRhoMixTest, MixDrhoSecondStepCombinesCorrectly)
         const std::vector<std::complex<double>> in1 = data_.get_drho_g(0, 0);
 
         // new response from fresh dpsi
-        std::vector<std::vector<std::vector<std::complex<double>>>> dpsi2;
-        fill_states(psi, dpsi2, next_seed);
+        psi = dfpt_test::sample_states(pw_wfc_, npw_kq, nbands_, data_, next_seed);
         rho_.compute_drho(psi, wg, 0, data_);
         const std::vector<std::complex<double>> out2 = data_.get_drho_g(0, 0);
         rho_.mix_drho(0, data_);
