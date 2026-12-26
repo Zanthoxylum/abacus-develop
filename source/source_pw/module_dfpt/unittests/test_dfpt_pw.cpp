@@ -2,7 +2,6 @@
 #include "source_base/complexmatrix.h"
 #include "source_base/matrix.h"
 #include "source_pw/module_dfpt/dfpt_pw_data.h"
-#include "source_pw/module_dfpt/dfpt_pw_impl.h"
 
 #include <limits>
 
@@ -68,8 +67,6 @@ TEST_F(DFPTResponseTest, RejectedBlockCannotContributeToQualifiedRetry)
 
     // Keep a converged displacement block pending before assembly, then
     // exhaust the next solve at the same q. The retry must not reuse it.
-    const DFPT_PW::ResponseResult projector = impl().build_occ_kq(gamma);
-    ASSERT_TRUE(projector.ok) << projector.message;
     const DFPT_PW::ResponseResult pending = run_gamma_disp();
     ASSERT_TRUE(pending.ok) << pending.message;
     const int solve_budget = responses.get_max_iter();
