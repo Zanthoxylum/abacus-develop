@@ -118,9 +118,11 @@ void DFPT_Rho::make_drho_r_(
         {
             for (int iy = 0; iy < pw_rho_->ny; ++iy)
             {
-                for (int iz = 0; iz < pw_rho_->nz; ++iz)
+                // The FFT slab is indexed locally, but the Bloch phase uses the global z plane.
+                for (int iz_local = 0; iz_local < pw_rho_->nplane; ++iz_local)
                 {
-                    const int ir = (ix * pw_rho_->ny + iy) * pw_rho_->nz + iz;
+                    const int ir = (ix * pw_rho_->ny + iy) * pw_rho_->nplane + iz_local;
+                    const int iz = pw_rho_->startz_current + iz_local;
                     const double theta =
                         ModuleBase::TWO_PI *
                         (q_frac.x * ix / pw_rho_->nx + q_frac.y * iy / pw_rho_->ny + q_frac.z * iz / pw_rho_->nz);
