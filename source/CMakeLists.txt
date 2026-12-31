@@ -899,6 +899,37 @@ if(BUILD_TESTING)
       MODULE_DFTU_op_mpi4 PROPERTIES PROCESSORS 4 ENVIRONMENT
                                      "OMP_NUM_THREADS=1")
   endif()
+  # Three G coefficients give an uneven split on two ranks and an empty shard on four.
+  if(ENABLE_MPI AND TARGET MODULE_DFPT_pool_test)
+    foreach(dfpt_ranks IN ITEMS 2 4)
+      if(NOT MPIEXEC_EXECUTABLE OR NOT MPIEXEC_NUMPROC_FLAG)
+        message(WARNING "DFPT pool tests need an MPI launcher and rank flag")
+        break()
+      endif()
+      if(dfpt_ranks GREATER MPIEXEC_MAX_NUMPROCS)
+        message(
+          STATUS
+            "DFPT pool: skipping ${dfpt_ranks} ranks (limit ${MPIEXEC_MAX_NUMPROCS})"
+        )
+        continue()
+      endif()
+      set(dfpt_test MODULE_DFPT_pool_test)
+      add_test(
+        NAME ${dfpt_test}_mpi${dfpt_ranks}
+        COMMAND
+          ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${dfpt_ranks}
+          ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${dfpt_test}> ${MPIEXEC_POSTFLAGS}
+        WORKING_DIRECTORY $<TARGET_FILE_DIR:${dfpt_test}>)
+      set_tests_properties(
+        ${dfpt_test}_mpi${dfpt_ranks}
+        PROPERTIES
+          PROCESSORS
+          ${dfpt_ranks}
+          ENVIRONMENT
+          "DFPT_TEST_RANKS=${dfpt_ranks};OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1"
+      )
+    endforeach()
+  endif()
   add_subdirectory("${ABACUS_TEST_DIR}" "${PROJECT_BINARY_DIR}/tests")
   add_subdirectory("${PROJECT_SOURCE_DIR}/interfaces/Wannier90_interface"
                    "${PROJECT_BINARY_DIR}/interfaces/Wannier90_interface")
