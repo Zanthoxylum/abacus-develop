@@ -131,6 +131,135 @@ TEST_F(DFPT_PW_DataTest, SetterRoundTrip)
     clear_qlist();
 }
 
+namespace
+{
+const int gamma_q = 0;
+const int irrep = 0;
+const int atom = 0;
+const int dir_x = 0;
+const bool converged = true;
+const bool metallic = true;
+const double dmu_ry = 0.125;
+
+TEST(DFPTResponseCache, DisplacementsExpireBeforePolarLegsAndCompletedQResults)
+{
+    const std::vector<std::complex<double>> dpsi_band_g{{0.5, -0.25}};
+    const std::vector<std::vector<std::vector<std::complex<double>>>> dpsi_g{{dpsi_band_g}};
+    const std::vector<double> freq_cm{0.0, 0.0, 0.0};
+    ModuleDFPT::DFPT_PW_Data response;
+    response.set_converged(gamma_q, irrep, converged);
+    response.set_phon_freq(gamma_q, freq_cm);
+    response.set_pos_resp(dir_x, dpsi_g);
+    response.set_dpsi_efield(dir_x, dpsi_g);
+    response.set_dpsi_disp(atom, dir_x, dpsi_g);
+    ASSERT_EQ(response.get_dpsi_disp(atom, dir_x), dpsi_g);
+
+    response.clear_disp();
+    EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+    EXPECT_EQ(response.get_pos_resp(dir_x), dpsi_g);
+    EXPECT_EQ(response.get_dpsi_efield(dir_x), dpsi_g);
+
+    response.set_dpsi_disp(atom, dir_x, dpsi_g);
+    const std::vector<std::complex<double>> docc{{0.25, 0.0}};
+    response.set_is_metal(metallic);
+    response.set_dmu(dmu_ry);
+    response.set_docc(gamma_q, docc);
+    ASSERT_DOUBLE_EQ(response.get_dmu(), dmu_ry);
+    ASSERT_EQ(response.get_docc(gamma_q), docc);
+    response.clear_q_resp();
+    EXPECT_TRUE(response.get_is_metal());
+    EXPECT_DOUBLE_EQ(response.get_dmu(), 0.0);
+    EXPECT_TRUE(response.get_docc(gamma_q).empty());
+    EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+    EXPECT_TRUE(response.get_pos_resp(dir_x).empty());
+    EXPECT_TRUE(response.get_dpsi_efield(dir_x).empty());
+    EXPECT_TRUE(response.get_converged(gamma_q, irrep));
+    EXPECT_EQ(response.get_phon_freq(gamma_q), freq_cm);
+}
+
+TEST(DFPTResponseCache, ReinitAndCleanupDropResponsesOfThePreviousGroundState)
+{
+    const int spin = 0;
+    const int nk = 1;
+    const int nbands = 1;
+    const int npw = 2;
+    const int nrxx = 4;
+    const int nspin = 1;
+    const int nat = 1;
+    const int ncart = 3;
+    const bool polar = true;
+    const std::vector<std::complex<double>> docc{{0.5, 0.0}};
+    ModuleCell::QList qmesh;
+    qmesh.nkstot = 1;
+    Plus_U_Base hubbard;
+    ModuleDFPT::DFPT_PW_Data response;
+    response.set_compute_q0(polar);
+
+    // Nonempty zero responses are valid. They must become absent on reset.
+    const std::vector<double> drho_r(nrxx);
+    const std::vector<std::complex<double>> drho_g(npw);
+    const std::vector<std::complex<double>> vsc_r(nrxx);
+    const std::vector<std::complex<double>> dpsi_band_g(npw);
+    const std::vector<std::vector<std::vector<std::complex<double>>>> dpsi_g{{dpsi_band_g}};
+    const ModuleBase::matrix polar_tensor(ncart, ncart);
+    const ModuleBase::ComplexMatrix dyn(ncart, ncart);
+    const std::vector<double> freq_cm(ncart);
+    for (const bool reinit : {true, false})
+    {
+        SCOPED_TRACE(reinit);
+        response.init(&qmesh, nk, nbands, npw, nrxx, nspin, nat, &hubbard);
+        ASSERT_EQ(response.get_dftu(), &hubbard);
+        response.set_is_metal(metallic);
+        response.set_dmu(dmu_ry);
+        response.set_docc(gamma_q, docc);
+        ASSERT_TRUE(response.get_is_metal());
+        response.set_dpsi_disp(atom, dir_x, dpsi_g);
+        response.set_drho_disp(atom, dir_x, drho_g);
+        response.set_vsc_r(atom, dir_x, vsc_r);
+        response.set_drhoc_g(gamma_q, drho_g);
+        response.set_drho_r(gamma_q, spin, drho_r);
+        response.set_drho_g(gamma_q, spin, drho_g);
+        response.set_pos_resp(dir_x, dpsi_g);
+        response.set_dpsi_efield(dir_x, dpsi_g);
+        response.set_converged(gamma_q, irrep, converged);
+        response.set_dynmat_raw(gamma_q, dyn);
+        response.set_born(atom, polar_tensor);
+        response.set_dielectric(polar_tensor);
+        response.set_phon_freq_loto(freq_cm);
+        ASSERT_FALSE(response.get_dpsi_disp(atom, dir_x).empty());
+        ASSERT_TRUE(response.has_dynmat_raw(gamma_q));
+
+        if (reinit)
+        {
+            response.init(&qmesh, nk, nbands, npw, nrxx, nspin, nat, nullptr);
+            EXPECT_FALSE(response.with_u());
+        }
+        else
+        {
+            response.clean();
+            EXPECT_EQ(response.get_dftu(), &hubbard);
+        }
+        EXPECT_FALSE(response.get_is_metal());
+        EXPECT_DOUBLE_EQ(response.get_dmu(), 0.0);
+        EXPECT_TRUE(response.get_docc(gamma_q).empty());
+        EXPECT_TRUE(response.get_dpsi_disp(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_drho_disp(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_vsc_r(atom, dir_x).empty());
+        EXPECT_TRUE(response.get_drhoc_g(gamma_q).empty());
+        EXPECT_TRUE(response.get_drho_r(gamma_q, spin).empty());
+        EXPECT_TRUE(response.get_drho_g(gamma_q, spin).empty());
+        EXPECT_TRUE(response.get_pos_resp(dir_x).empty());
+        EXPECT_TRUE(response.get_dpsi_efield(dir_x).empty());
+        EXPECT_FALSE(response.get_converged(gamma_q, irrep));
+        EXPECT_FALSE(response.has_dynmat_raw(gamma_q));
+        EXPECT_EQ(response.get_born(atom).nr, 0);
+        EXPECT_EQ(response.get_dielectric().nr, 0);
+        EXPECT_TRUE(response.get_phon_freq_loto().empty());
+        EXPECT_TRUE(response.get_compute_q0());
+    }
+}
+} // namespace
+
 TEST_F(DFPT_PW_DataTest, PerIrrepScfLedger)
 {
     init_qlist();
@@ -263,6 +392,17 @@ TEST_F(DFPT_PW_DataTest, DftuReservationProviderUsability)
     ASSERT_NE(data.get_dftu(), nullptr);
 
     dftu.set_occmat_ready();
+    EXPECT_TRUE(data.u_active());
+
+    // A failed response must leave the ground-state provider usable for a retry.
+    const int finite_q = 1;
+    const std::vector<std::complex<double>> docc{{0.25, -0.5}};
+    data.set_docc(finite_q, docc);
+    data.set_dmu(dmu_ry);
+    data.discard_responses();
+    EXPECT_TRUE(data.get_docc(finite_q).empty());
+    EXPECT_DOUBLE_EQ(data.get_dmu(), 0.0);
+    EXPECT_EQ(data.get_dftu(), &dftu);
     EXPECT_TRUE(data.u_active());
 
     data.clean();
