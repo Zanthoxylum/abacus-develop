@@ -157,6 +157,29 @@ TEST_F(DFPTResponseTest, ScreeningDropsFailedFieldsBeforeRetry)
     EXPECT_EQ(v_sc_r, zero_r);
 }
 
+TEST_F(DFPTResponseTest, HartreeOverflow)
+{
+    const int iq = 1;
+    const int fixed_ions = -1;
+    const int g0 = rho_.ig_gge0;
+    ASSERT_GE(g0, 0);
+    const ModuleBase::Vector3<double> q_frac = data().get_qvec(iq);
+    const ModuleBase::Vector3<double> q_cart = q_frac * cell_.G;
+    std::vector<std::complex<double>> drho_g(rho_.npw);
+    std::vector<std::complex<double>> v_sc_r(rho_.nrxx);
+    // The zero XC kernel keeps this finite until the Coulomb factor at small q.
+    drho_g[g0] = 1.0e306;
+    DFPT_PW::Impl &solver = impl();
+    const DFPT_PW::ResponseResult failed = solver.assemble_v_sc(iq, fixed_ions, q_cart, drho_g, v_sc_r);
+    expect_failure(failed, "Hartree response");
+    EXPECT_TRUE(v_sc_r.empty());
+    drho_g[g0] = 0.0;
+    const DFPT_PW::ResponseResult retry = solver.assemble_v_sc(iq, fixed_ions, q_cart, drho_g, v_sc_r);
+    ASSERT_TRUE(retry.ok) << retry.message;
+    const std::vector<std::complex<double>> zero_r(rho_.nrxx);
+    EXPECT_EQ(v_sc_r, zero_r);
+}
+
 TEST_F(DFPTResponseTest, MissingKernelRejectsWiredDriver)
 {
     DFPT_PW response;

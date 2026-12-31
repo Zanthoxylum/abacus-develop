@@ -84,6 +84,8 @@ class DFPT_PW::Impl
 
     bool has_nlcc() const;
     ResponseResult require_xc() const;
+    ResponseResult init_mixing(
+        const std::vector<std::complex<double>> &v_sc_seed, std::vector<std::complex<double>> &v_sc_in_r) const;
     ResponseResult check_xc_drho(
         const std::vector<std::complex<double>> &drho_g, const std::vector<std::complex<double>> *drhoc_g) const;
     ResponseResult xc_potential(
@@ -268,10 +270,6 @@ class DFPT_PW::Impl
     std::string mix_type_ = "v_sc_broyden"; ///< response SCF mixing scheme
     double kerker_a2_ = 1.0;                ///< Kerker screening a^2, 1/lat0^2 (rho_kerker only)
     int broyden_ndim_ = 8;                  ///< Broyden history depth (rho/v_sc Broyden)
-    ///< Broyden on the screening potential for v_sc mode (separate instance
-    /// from the density Broyden because the array length differs: nrxx vs npw)
-    std::unique_ptr<Base_Mixing::Broyden_Mixing> vsc_broyden_;
-    std::unique_ptr<Base_Mixing::Mixing_Data> vsc_broyden_mdata_;
 };
 
 } // namespace ModuleDFPT
