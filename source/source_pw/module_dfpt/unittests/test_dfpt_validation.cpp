@@ -264,4 +264,13 @@ TEST(DFPTValidation, OccupiedPairs)
     EXPECT_EQ(missing.ib, 0);
     EXPECT_EQ(missing.rank, 0);
     EXPECT_STREQ(missing.reason, "InvalidInput missing or malformed bare perturbation");
+
+    // Matching empty entries alone cannot certify a response. On one rank
+    // they either disagree with the basis or the entire basis is empty.
+    const int empty_basis = 0;
+    const std::vector<std::vector<std::complex<double>>> empty_g(nbands);
+    const BandFailure wrong_width = check_dv_pair(local, wg, ik, nbands, empty_g, empty_g, screening, npw_kq);
+    EXPECT_STREQ(wrong_width.reason, missing.reason);
+    const BandFailure no_waves = check_dv_pair(local, wg, ik, nbands, empty_g, empty_g, displacement, empty_basis);
+    EXPECT_STREQ(no_waves.reason, missing.reason);
 }

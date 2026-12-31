@@ -126,6 +126,40 @@ TEST_F(DFPTPertSerialTest, RejectsIncomingKOutsideTheWavefunctionBasis)
     EXPECT_TRUE(dv_psi.front().empty());
 }
 
+TEST_F(DFPTPertSerialTest, EmptyShardRequiresBothBareActions)
+{
+    const int ik = 0;
+    const int nk = 1;
+    const int nbands = 1;
+    const bool k_first = true;
+    const int npw_k = pw_wfc_.npwk[ik];
+    psi::Psi<std::complex<double>> psi_k(nk, nbands, npw_k, npw_k, k_first);
+    psi_k.zero_out();
+
+    // At half the fixture q, k+q lies off the reciprocal lattice.
+    ModuleDFPT::DFPT_Pert::BareDV bare{};
+    bare.q_cart = 0.5 * q_cart_;
+    bare.dv_loc_r.resize(pw_rho_.nrxx);
+    pw_wfc_.gk_ecut = 0.0;
+    ModuleDFPT::DFPT_KQ_Basis kq;
+    kq.init(&pw_wfc_, &pw_rho_, bare.q_cart, ik);
+    const int npw_kq = kq.get_npwk();
+    ASSERT_EQ(npw_kq, 0);
+
+    const std::vector<std::vector<std::complex<double>>> dv_psi = pert_.bare_dv_psi(bare, kq, ik, psi_k);
+    ASSERT_EQ(dv_psi.size(), nbands);
+    EXPECT_TRUE(dv_psi.front().empty());
+
+    bare.mode.atom = ucell_.nat;
+    const std::vector<std::vector<std::complex<double>>> missing_nl = pert_.bare_dv_psi(bare, kq, ik, psi_k);
+    EXPECT_TRUE(missing_nl.empty());
+
+    bare.mode.atom = 0;
+    bare.dv_loc_r.clear();
+    const std::vector<std::vector<std::complex<double>>> missing_local = pert_.bare_dv_psi(bare, kq, ik, psi_k);
+    EXPECT_TRUE(missing_local.empty());
+}
+
 TEST_F(DFPTPertSerialTest, BareActionMatchesAnalyticConvolutionWithoutChangingResponses)
 {
     const int q_idx = 0;

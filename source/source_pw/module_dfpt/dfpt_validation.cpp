@@ -57,6 +57,8 @@ bool finite_pair(
     return true;
 }
 
+const char missing_bare[] = "InvalidInput missing or malformed bare perturbation";
+
 // Resolve ties by pool rank only after selecting the first failed band.
 BandFailure band_failure(
     const DFPT_Pool &pool,
@@ -73,10 +75,9 @@ BandFailure band_failure(
     const int rank = pool.first_rank(failed_here);
     const int local_cause = pool.rank() == rank ? fault : paired;
     const int cause = pool.max(local_cause);
-    const char *reasons[] = {nullptr, "InvalidInput missing occupation weights",
-        "InvalidInput missing or malformed bare perturbation", "InvalidInput missing response leg",
-        "InvalidInput missing or malformed displacement response", "NonFinite response band",
-        "InvalidInput missing occupied states"};
+    const char *reasons[] = {nullptr, "InvalidInput missing occupation weights", missing_bare,
+        "InvalidInput missing response leg", "InvalidInput missing or malformed displacement response",
+        "NonFinite response band", "InvalidInput missing occupied states"};
     return {first_band, reasons[cause], rank};
 }
 
@@ -88,24 +89,26 @@ BandFailure check_mask(
     int ik,
     int nbands,
     int local_band,
-    BandFault fault)
+    BandFault fault,
+    bool empty_shard)
 {
     const int ranks = pool.size();
     int first_band = local_band;
     if (ranks > 1)
     {
-        // A single reduction checks the mask and reports any local error.
-        const int ncounts = nbands + 1;
+        // Count empty shards with the occupation mask and local errors.
+        const int ncounts = nbands + 2;
         std::vector<int> occ_ranks(ncounts);
         for (int ib = 0; ib < local_band; ++ib)
         {
             occ_ranks[ib] = dfpt_band_occupied(wg, ik, ib);
         }
-        occ_ranks.back() = fault != paired;
+        occ_ranks[nbands] = fault != paired;
+        occ_ranks.back() = empty_shard;
         int *counts = occ_ranks.data();
         pool.sum(counts, ncounts);
         first_band = nbands;
-        if (occ_ranks.back() != 0)
+        if (occ_ranks[nbands] != 0)
         {
             const int bands_left = nbands - local_band;
             first_band -= pool.max(bands_left);
@@ -121,6 +124,10 @@ BandFailure check_mask(
                 const int rank = pool.first_rank(differs);
                 return {ib, "InvalidInput inconsistent occupied bands", rank};
             }
+            if (occ_ranks[ib] && occ_ranks.back() == ranks)
+            {
+                return {ib, missing_bare, 0};
+            }
         }
     }
     return band_failure(pool, first_band, local_band, fault, nbands);
@@ -134,19 +141,21 @@ BandFailure check_projector(
     int nbands,
     int projectors)
 {
+    // Projectors establish the occupied mask before the response basis is selected.
+    const bool empty_shard = false;
     int occupied = 0;
     for (int ib = 0; ib < nbands; ++ib)
     {
         const BandFault fault = weight_fault(wg, ik, ib);
         if (fault != paired)
         {
-            return check_mask(pool, wg, ik, nbands, ib, fault);
+            return check_mask(pool, wg, ik, nbands, ib, fault, empty_shard);
         }
         if (dfpt_band_occupied(wg, ik, ib))
         {
             if (ib >= projectors)
             {
-                return check_mask(pool, wg, ik, nbands, ib, no_projector);
+                return check_mask(pool, wg, ik, nbands, ib, no_projector, empty_shard);
             }
             occupied = ib + 1;
         }
@@ -155,9 +164,9 @@ BandFailure check_projector(
     {
         const int last_band = nbands - 1;
         const int mismatch = std::min(occupied, last_band);
-        return check_mask(pool, wg, ik, nbands, mismatch, no_projector);
+        return check_mask(pool, wg, ik, nbands, mismatch, no_projector, empty_shard);
     }
-    return check_mask(pool, wg, ik, nbands, nbands, paired);
+    return check_mask(pool, wg, ik, nbands, nbands, paired, empty_shard);
 }
 
 BandFailure check_dv_pair(
@@ -170,6 +179,8 @@ BandFailure check_dv_pair(
     BandPartner partner,
     int npw_kq)
 {
+    const bool empty_shard = npw_kq == 0;
+    const bool empty_local_basis = empty_shard && pool.size() == 1;
     const bool screening = partner == BandPartner::screening;
     const int partners = static_cast<int>(partner_g.size());
     BandFault fault = paired;
@@ -190,7 +201,7 @@ BandFailure check_dv_pair(
         {
             continue;
         }
-        if (npw_kq <= 0 || !has_pw_band(bare_g, ib, npw_kq))
+        if (empty_local_basis || !has_pw_band(bare_g, ib, npw_kq))
         {
             fault = no_bare;
             break;
@@ -209,11 +220,30 @@ BandFailure check_dv_pair(
 
     if (!screening)
     {
-        return check_mask(pool, wg, ik, nbands, ib, fault);
+        return check_mask(pool, wg, ik, nbands, ib, fault, empty_shard);
     }
     // The projector already checked the mask before entering the screened solve.
-    const int bands_left = nbands - ib;
-    const int first_band = nbands - pool.max(bands_left);
+    // One pair of counts checks the entire batch. Only a failure needs
+    // another reduction to locate the first affected band.
+    int counts[] = {fault != paired, empty_shard};
+    const int ncounts = 2;
+    pool.sum(counts, ncounts);
+    int first_band = nbands;
+    if (counts[0] != 0)
+    {
+        const int bands_left = nbands - ib;
+        first_band -= pool.max(bands_left);
+    }
+    if (counts[1] == pool.size())
+    {
+        for (int band = 0; band < first_band; ++band)
+        {
+            if (dfpt_band_occupied(wg, ik, band))
+            {
+                return {band, missing_bare, 0};
+            }
+        }
+    }
     return band_failure(pool, first_band, ib, fault, nbands);
 }
 

@@ -54,8 +54,9 @@ class DFPT_Pert
         int dir,
         const DFPT_PW_Data &response) const;
 
-    /// Return the bare action in band and outgoing G order. The caller
-    /// decides whether a missing band is occupied. The outgoing basis
+    /// Return the bare action in band and outgoing G order. On a zero-width
+    /// shard, retain an empty slot per band up to the first missing action.
+    /// The caller checks which bands are occupied. The outgoing basis
     /// must be prepared for this k and bare.q_cart on the same FFT grids.
     std::vector<std::vector<std::complex<double>>> bare_dv_psi(
         const BareDV &bare,

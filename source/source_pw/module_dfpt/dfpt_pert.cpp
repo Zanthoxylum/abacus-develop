@@ -283,22 +283,32 @@ std::vector<std::vector<std::complex<double>>> DFPT_Pert::bare_dv_psi(
     const int nbands = psi_g.get_nbands();
     std::vector<std::vector<std::complex<double>>> dv_psi;
     apply_vr(k_idx, bare.dv_loc_r, psi_g, kq, dv_psi);
-    // Preserve band indices even if the local action is missing.
+    const int npw_kq = kq.get_npwk();
+    // The serial nonlocal kernel requires valid incoming wavefunctions.
     if (dv_psi.empty())
     {
-        dv_psi.resize(nbands);
+        if (npw_kq > 0)
+        {
+            dv_psi.resize(nbands);
+        }
         return dv_psi;
     }
     std::vector<std::vector<std::complex<double>>> dv_psi_nl;
     dVnl_on_kq(bare.mode.atom, bare.mode.dir, kq, psi_g, k_idx, dv_psi_nl);
-    const int npw_kq = kq.get_npwk();
-    for (int ib = 0; ib < nbands; ++ib)
+    const int local_bands = static_cast<int>(dv_psi.size());
+    for (int ib = 0; ib < local_bands; ++ib)
     {
         const bool local_ok = has_pw_band(dv_psi, ib, npw_kq);
         const bool nonlocal_ok = has_pw_band(dv_psi_nl, ib, npw_kq);
         if (!local_ok || !nonlocal_ok)
         {
-            // Occupations are known only to the consumer.
+            // On an empty shard a present band has no coefficients. Never
+            // manufacture a band slot for a missing local or nonlocal action.
+            if (npw_kq == 0)
+            {
+                dv_psi.resize(ib);
+                break;
+            }
             dv_psi[ib].clear();
             continue;
         }

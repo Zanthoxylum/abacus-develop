@@ -159,6 +159,10 @@ using `symmetry 0`.
 Each finite-q NSCF solve retains up to the requested ground-state band
 count within the actual basis capacity. All occupied states must fit.
 Only computed bands enter the insulating gap check over both k and k+q.
+Screening and electronic force constants require an explicit entry for
+each occupied band on every rank. Its length must match the local k+q
+basis, even when that length is zero. An entirely empty pool basis is
+invalid for an occupied band.
 A failed NSCF solve or invalid spectrum stops the calculation through
 the same response report used by the Gamma solver.
 

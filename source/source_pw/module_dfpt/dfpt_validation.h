@@ -36,7 +36,8 @@ BandFailure check_projector(
 
 /// Check occupied response pairs before any rank consumes the first band of this k point.
 /// Screened solves enter after check_projector. Displacements check their own mask.
-/// The band count is replicated. The k+q plane-wave count belongs to this rank.
+/// The band count is replicated. Each occupied band needs both entries
+/// at the local k+q width, including zero, and a nonempty basis across the pool.
 BandFailure check_dv_pair(
     const DFPT_Pool &pool,
     const ModuleBase::matrix &wg,
