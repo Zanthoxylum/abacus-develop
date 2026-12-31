@@ -86,4 +86,22 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
     EXPECT_EQ(highest_rank, last_rank);
     EXPECT_DOUBLE_EQ(pool_scale, max_scale);
 }
+
+#ifdef __MPI
+TEST(DFPTPool, FirstError)
+{
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int last_rank = world.size() - 1;
+    const std::string no_error;
+    const std::string accepted = ModuleDFPT::first_pw_error(no_error);
+    EXPECT_TRUE(accepted.empty());
+    const std::string reason = "Missing ground-state wavefunctions";
+    const std::string local_error = world.rank() == last_rank ? reason : no_error;
+    const std::string failure = ModuleDFPT::first_pw_error(local_error);
+    EXPECT_EQ(failure.find(reason), 0u);
+    const std::string peer_error = world.rank() == 0 ? reason : "Missing ground-state occupations";
+    const std::string first = ModuleDFPT::first_pw_error(peer_error);
+    EXPECT_EQ(first, reason);
+}
+#endif
 } // namespace

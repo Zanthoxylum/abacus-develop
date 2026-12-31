@@ -1,7 +1,10 @@
 #include "dfpt_pool.h"
 
+#include "source_base/parallel_comm.h"
+#include "source_base/parallel_common.h"
 #include "source_base/tool_quit.h"
 #include "source_basis/module_pw/pw_basis.h"
+#include "source_basis/module_pw/pw_basis_k.h"
 #include <algorithm>
 #include <limits>
 
@@ -12,6 +15,88 @@ namespace
 {
 const int complex_parts = 2;
 }
+
+#ifdef __MPI
+// Only the world is trusted before the FFT communicators have been checked.
+// A root contribution also distinguishes a world handle from its pool duplicate.
+std::string pw_pool_error(
+    const ModulePW::PW_Basis_K *wfc,
+    const ModulePW::PW_Basis *rho,
+    int nbands,
+    int nat)
+{
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int ranks = world.size();
+    const int rank = world.rank();
+    const int nk = wfc ? wfc->nks : 0;
+    const bool use_world = wfc && wfc->pool_world == world.communicator();
+    const int fields = 4;
+    int root[fields] = {};
+    if (rank == 0)
+    {
+        root[0] = use_world;
+        root[1] = nk;
+        root[2] = nbands;
+        root[3] = nat;
+    }
+    world.sum(root, fields);
+    if (!wfc || !rho)
+    {
+        return "Missing wavefunction or charge basis";
+    }
+    const MPI_Comm expected = root[0] ? world.communicator() : POOL_WORLD;
+    if (expected == MPI_Comm() || expected == MPI_COMM_NULL || wfc->pool_world != expected ||
+        rho->pool_world != expected)
+    {
+        return "Inconsistent PW pool communicator";
+    }
+    const DFPT_Pool pool(*rho);
+    const bool wfc_pool = wfc->poolnproc == ranks && wfc->poolrank == rank;
+    const bool rho_pool = rho->poolnproc == ranks && rho->poolrank == rank;
+    if (!wfc_pool || !rho_pool || pool.size() != ranks || pool.rank() != rank)
+    {
+        return "Parallel PW DFPT requires one pool without band splitting";
+    }
+    const bool positive = nk > 0 && nbands > 0 && nat > 0;
+    if (!positive || nk != root[1] || nbands != root[2] || nat != root[3])
+    {
+        return "Inconsistent PW k-point, band or atom counts";
+    }
+    return {};
+}
+
+// Select a single reporter. Gather only its diagnostic, never all rank logs.
+std::string first_pw_error(const std::string &local_error)
+{
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int ranks = world.size();
+    if (ranks == 1)
+    {
+        return local_error;
+    }
+    const int candidate = local_error.empty() ? -ranks : -world.rank();
+    const int first_rank = -world.max(candidate);
+    if (first_rank == ranks)
+    {
+        return {};
+    }
+    const int max_chars = 4096;
+    std::string detail;
+    if (world.rank() == first_rank)
+    {
+        std::string suffix;
+        if (first_rank > 0)
+        {
+            suffix = " world_rank=" + std::to_string(first_rank);
+        }
+        const std::size_t available = max_chars - suffix.size();
+        detail = local_error.substr(0, available) + suffix;
+    }
+    std::string reason = world.gather_text(detail, max_chars);
+    Parallel_Common::bcast_string(reason);
+    return reason;
+}
+#endif
 
 DFPT_Pool::DFPT_Pool(const ModulePW::PW_Basis &basis)
 {

@@ -75,6 +75,10 @@ TEST_F(DFPT_PWRunTest, RunsPerIrrepLoopForAllQ)
         nullptr, 1.0, 15.0, nullptr, 0);
     dfpt.run();
 
+    const ModuleDFPT::DFPT_PW::ResponseResult qualification = dfpt.verify_response_qualification();
+    EXPECT_FALSE(qualification.ok);
+    EXPECT_THAT(qualification.message, testing::HasSubstr("Unwired DFPT skeleton"));
+
     // each of the 4 irreducible q points must expose 3*nat phonon modes
     const int expected_modes = 3 * ucell.nat;
     for (int q_idx = 0; q_idx < 4; ++q_idx)

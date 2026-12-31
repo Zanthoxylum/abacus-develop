@@ -132,6 +132,17 @@ std::string gs_band_error(
     return band_error(weights, eigenvalues);
 }
 
+bool gamma_pool_ok(
+    int nq,
+    const ModuleBase::Vector3<double> &q_frac,
+    int symmetry,
+    bool tr_reduced,
+    bool polar)
+{
+    const int full_k = -1;
+    return nq == 1 && is_gamma_q(q_frac) && symmetry == full_k && !tr_reduced && !polar;
+}
+
 void validate_insulating_occupations(const ModuleBase::matrix &weights, const ModuleBase::matrix &eigenvalues)
 {
     const std::string error = band_error(weights, eigenvalues);

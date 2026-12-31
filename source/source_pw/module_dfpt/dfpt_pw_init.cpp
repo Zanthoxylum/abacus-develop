@@ -4,6 +4,7 @@
 #include "dfpt_kq_basis.h"
 #include "dfpt_pert.h"
 #include "dfpt_phon.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
 #include "dfpt_rho.h"
@@ -28,22 +29,34 @@ void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
     if (!qfile_.empty())
     {
         qlist_.read_from_file(qfile_, ucell);
-        if (qlist_.get_nq() == 0)
-        {
-            ModuleBase::WARNING_QUIT("DFPT_PW::init", "failed to read the DFPT q-point file: " + qfile_);
-        }
     }
     else
     {
         std::vector<int> mp_grid = {nqx_, nqy_, nqz_};
         qlist_.generate_mesh(ucell, ucell.symm, mp_grid, true);
     }
-    // The uniform E-field response (q0) pipeline runs at q index 0 and is
-    // only defined at Gamma, and the dyn-file polar tensors plus LO-TO
-    // are keyed to the Gamma entry the same way. Reject, at input time,
-    // the orderings that would silently mis-attach those (Gamma not
-    // first, or a duplicate Gamma later); arbitrary orderings stay legal
-    // for plain phonon runs (compute_q0 off). See validate_q_ordering.
+    std::string q_error;
+    if (qlist_.get_nq() == 0)
+    {
+        q_error = "failed to read the DFPT q-point file: " + qfile_;
+    }
+#ifdef __MPI
+    q_error = first_pw_error(q_error);
+#endif
+    if (!q_error.empty())
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", q_error);
+    }
+#ifdef __MPI
+    // The distributed driver admits only a single nonpolar Gamma point.
+    // Decide collectively in check_pool before any q-dependent work.
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    if (world.size() > 1)
+    {
+        return;
+    }
+#endif
+    // Polar products belong to a unique Gamma entry at the start of the list.
     validate_q_ordering(qlist_, data_.get_compute_q0());
     // The unwired q-list skeleton does not consume a ground-state IBZ mesh.
     if (wired())
@@ -113,11 +126,44 @@ void DFPT_PW::Impl::init_submodules(
     data_.init(&qlist_, nk, nbands, npw_max, nrxx, nspin, nat, ctx.dftu);
 }
 
+namespace
+{
+std::string ground_error(const DFPT_PW_InitContext &ctx)
+{
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const bool distributed = world.size() > 1;
+    if (distributed)
+    {
+        // Only skip the pool check when every rank omits both PW bases.
+        // The local validator still rejects a partially wired q list.
+        const bool no_bases = !ctx.pw_wfc && !ctx.pw_rho;
+        if (world.sum(no_bases) != world.size())
+        {
+            const int nat = ctx.ucell ? ctx.ucell->nat : 0;
+            const int nbands = ctx.psi ? ctx.psi->get_nbands() : 0;
+            const std::string pool = pw_pool_error(ctx.pw_wfc, ctx.pw_rho, nbands, nat);
+            if (!pool.empty())
+            {
+                return pool;
+            }
+        }
+    }
+#else
+    const bool distributed = false;
+#endif
+    return pw_state_error(ctx, distributed);
+}
+} // namespace
+
 void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
 {
     ModuleBase::TITLE("DFPT_PW", "init");
     ModuleBase::timer::start("DFPT_PW", "init");
-    const std::string error = pw_state_error(ctx);
+    std::string error = ground_error(ctx);
+#ifdef __MPI
+    error = first_pw_error(error);
+#endif
     if (!error.empty())
     {
         ModuleBase::WARNING_QUIT("DFPT_PW::init", error);

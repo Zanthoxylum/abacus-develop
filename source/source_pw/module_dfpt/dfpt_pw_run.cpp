@@ -99,7 +99,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
         {
             for (int idir = 0; idir < 3; ++idir)
             {
-                const ResponseResult column = solve_displacement(q_idx, iat, idir);
+                const ResponseResult solved = solve_displacement(q_idx, iat, idir);
+                const ResponseResult column = pool_result(solved);
                 if (!column.ok)
                 {
                     return column;
@@ -130,7 +131,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
                 const std::vector<std::complex<double>> *core_g = with_core ? &drhoc_g : nullptr;
                 const std::vector<std::complex<double>> drho_g = data_.get_drho_disp(iat, idir);
                 const int mode = 3 * iat + idir;
-                const ResponseResult xc_status = xc_potential(q_cart, drho_g, core_g, dvxc_modes_r[mode]);
+                const ResponseResult mode_xc = xc_potential(q_cart, drho_g, core_g, dvxc_modes_r[mode]);
+                const ResponseResult xc_status = pool_result(mode_xc);
                 if (!xc_status.ok)
                 {
                     return xc_status;
@@ -147,15 +149,21 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
             const int mode = 3 * iat + idir;
             const std::vector<std::complex<double>> &dvxc_r = nlcc_any ? dvxc_modes_r[mode] : no_nlcc;
             const std::string row_error = phon_.accumulate_electron(q_idx, iat, idir, gs_psi_, wg_, data_, dvxc_r);
+            ResponseResult row = ResponseResult::success();
             if (!row_error.empty())
             {
-                phon_.set_dvxc_core_table(nullptr);
                 const int atom_number = iat + 1;
                 const char direction = static_cast<char>('x' + idir);
                 const std::string message = "DFPT response failure: stage=electronic q_index=" + std::to_string(q_idx) +
                                             " atom=" + std::to_string(atom_number) + " direction=" + direction + " " +
                                             row_error;
-                return ResponseResult::failure(message);
+                row = ResponseResult::failure(message);
+            }
+            row = pool_result(row);
+            if (!row.ok)
+            {
+                phon_.set_dvxc_core_table(nullptr);
+                return row;
             }
         }
     }
@@ -392,6 +400,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_prepared_q(int q_idx, const QResponse
     {
         disp_status = require_q_converged(q_idx);
     }
+    disp_status = pool_result(disp_status);
     if (!disp_status.ok)
     {
         return disp_status;
@@ -409,16 +418,17 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
 {
     ModuleBase::TITLE("DFPT_PW", "run_report");
     ModuleBase::timer::Scope timer("DFPT_PW", "run_report");
-    if (pimpl_->ucell_ == nullptr)
+    ResponseResult setup = pimpl_->check_pool();
+    if (setup.ok)
     {
-        return ResponseResult::failure("DFPT_PW::init must precede the response calculation");
+        const ResponseResult xc_status = pimpl_->require_xc();
+        setup = pimpl_->pool_result(xc_status);
     }
-    const ResponseResult xc_status = pimpl_->require_xc();
-    if (!xc_status.ok)
+    if (!setup.ok)
     {
         pimpl_->phon_.clear_elec_dyn();
         pimpl_->data_.discard_responses();
-        return xc_status;
+        return setup;
     }
     const int nq = pimpl_->qlist_.get_nq();
     for (int q_idx = 0; q_idx < nq; ++q_idx)
@@ -436,7 +446,8 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
         }
         else
         {
-            q_status = pimpl_->run_q0_pre(q_idx);
+            const ResponseResult prepared = pimpl_->run_q0_pre(q_idx);
+            q_status = pimpl_->pool_result(prepared);
             if (q_status.ok)
             {
                 q_status = pimpl_->run_prepared_q(q_idx, nullptr);

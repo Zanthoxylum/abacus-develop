@@ -5,15 +5,27 @@
 #include "source_base/parallel_cell.h"
 #endif
 #include <complex>
+#include <string>
 #include <vector>
 
 namespace ModulePW
 {
 class PW_Basis;
-}
+class PW_Basis_K;
+} // namespace ModulePW
 
 namespace ModuleDFPT
 {
+
+#ifdef __MPI
+/// All world ranks must enter these checks, including ranks missing a PW basis.
+std::string pw_pool_error(
+    const ModulePW::PW_Basis_K *wfc,
+    const ModulePW::PW_Basis *rho,
+    int nbands,
+    int nat);
+std::string first_pw_error(const std::string &local_error);
+#endif
 
 /// Reductions over the G shards of one PW basis. The session must establish
 /// the same valid pool on all participants before binding the basis.

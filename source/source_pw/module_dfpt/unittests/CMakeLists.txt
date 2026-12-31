@@ -89,6 +89,7 @@ if(ENABLE_MPI)
   set(serial_driver_libs dfpt_ut_validation)
   set(serial_driver_sources ${driver_sources} ../dfpt_stern.cpp)
   set(config_driver_sources
+      ${dfpt_mpi_main}
       ${driver_sources}
       ${pert_sources}
       ${rho_sources}

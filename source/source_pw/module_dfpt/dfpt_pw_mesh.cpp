@@ -48,6 +48,74 @@ std::string diagonalize_response(
 }
 } // namespace
 
+DFPT_PW::ResponseResult DFPT_PW::Impl::check_pool() const
+{
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    if (world.size() > 1)
+    {
+        const int nq = qlist_.get_nq();
+        const int first_q = 0;
+        const int nirr = nq == 1 ? data_.get_nirr(first_q) : 0;
+        const int fields = 6;
+        double root[fields] = {};
+        if (world.rank() == 0)
+        {
+            root[0] = nq;
+            root[1] = nirr;
+            root[2] = data_.get_max_iter();
+            root[3] = data_.get_lin_max_iter();
+            root[4] = data_.get_conv_thr();
+            root[5] = data_.get_lin_conv_thr();
+        }
+        world.sum(root, fields);
+        const bool same_q = root[0] == nq && root[1] == nirr;
+        const bool same_steps = root[2] == data_.get_max_iter() && root[3] == data_.get_lin_max_iter();
+        const bool same_thr = root[4] == data_.get_conv_thr() && root[5] == data_.get_lin_conv_thr();
+        // An empty Psi may acquire storage when copied. The bound bases
+        // distinguish the q-list fixture after initialization.
+        const bool skeleton = ucell_ && !pw_wfc_ && !pw_rho_ && !sf_;
+        if (world.sum(skeleton) == world.size())
+        {
+            const std::string conflict = same_q ? "" : "Inconsistent q lists";
+            const std::string error = first_pw_error(conflict);
+            return error.empty() ? ResponseResult::success() : ResponseResult::failure(error);
+        }
+        const int nat = ucell_ ? ucell_->nat : 0;
+        const int nbands = gs_psi_.get_nbands();
+        std::string issue = pw_pool_error(pw_wfc_, pw_rho_, nbands, nat);
+        if (issue.empty())
+        {
+            const ModuleBase::Vector3<double> q_frac = nq > 0 ? data_.get_qvec(first_q) : ModuleBase::Vector3<double>();
+            const bool polar = data_.get_compute_q0() || data_.get_loto();
+            const int symmetry = ModuleSymmetry::Symmetry::symm_flag;
+            if (!gamma_pool_ok(nq, q_frac, symmetry, gs_time_reversal_reduced_, polar))
+            {
+                issue = "Parallel PW DFPT requires one Gamma q, symmetry -1, the full k list and no polar response";
+            }
+            else if (!same_q || !same_steps || !same_thr)
+            {
+                issue = "Inconsistent q response or iteration controls";
+            }
+            else if (!sf_ || pw_wfc_->nks != gs_psi_.get_nk() || !pw_wfc_->npwk)
+            {
+                issue = "Missing ground-state basis for the PW response";
+            }
+        }
+        const std::string error = first_pw_error(issue);
+        if (!error.empty())
+        {
+            return ResponseResult::failure(error);
+        }
+    }
+#endif
+    if (!ucell_)
+    {
+        return ResponseResult::failure("DFPT_PW::init must precede the response calculation");
+    }
+    return ResponseResult::success();
+}
+
 QResponsePlan DFPT_PW::Impl::make_response_plan(int q_idx) const
 {
     QResponseGeometry geometry;

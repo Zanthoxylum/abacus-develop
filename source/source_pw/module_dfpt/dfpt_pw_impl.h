@@ -37,7 +37,7 @@ class Structure_Factor;
 namespace ModuleDFPT
 {
 /// Check local PW inputs before binding or copying the ground state.
-std::string pw_state_error(const DFPT_PW_InitContext &ctx);
+std::string pw_state_error(const DFPT_PW_InitContext &ctx, bool distributed);
 
 class XC_First_Order;
 
@@ -109,6 +109,8 @@ class DFPT_PW::Impl
     int occupied_band_count(int ik) const;
 
     // ----- run() dispatch helpers (dfpt_pw_run.cpp) -----
+    ResponseResult check_pool() const;
+    ResponseResult pool_result(const ResponseResult &local) const;
     ResponseResult run_prepared_q(int q_idx, const QResponsePlan *kq_orbits);
     ResponseResult run_q0_pre(int q_idx);
     ResponseResult run_displacement_irrep_pass(int q_idx, int irrep, const QResponsePlan *kq_orbits);

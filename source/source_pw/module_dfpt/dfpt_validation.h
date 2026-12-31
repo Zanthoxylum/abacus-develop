@@ -47,6 +47,14 @@ std::string gs_band_error(
     int nk,
     int nbands);
 
+/// Distributed displacements currently use the unreduced nonpolar Gamma path.
+bool gamma_pool_ok(
+    int nq,
+    const ModuleBase::Vector3<double> &q_frac,
+    int symmetry,
+    bool tr_reduced,
+    bool polar);
+
 /// Retain requested bands up to the actual basis capacity, including all
 /// occupied states. Empty eigenstates are useful but are not mandatory.
 /// Return zero if the occupied manifold does not fit.

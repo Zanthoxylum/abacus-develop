@@ -74,6 +74,15 @@ corresponding transforms. Each rank needs a usable pool communicator.
 An empty real-space slab is valid even though each k must have local plane
 waves. Production calculations still require a single rank.
 
+In an MPI build, all world ranks must enter the PW driver together after
+MPI initialization. Before using either FFT pool, the driver checks the
+two bases against the same world-sized SCF pool or the world communicator
+itself. The internal driver check allows one nonpolar Gamma point,
+the full electronic k list and symmetry disabled. Each displacement and
+the checks before assembly and publication must succeed on every rank.
+A q-list fixture without PW bases may exercise the bookkeeping loop but
+cannot qualify results for publication.
+
 Actual GS sampling facts are passed explicitly during initialization.
 For symmetry 0, compare the original and stored MP counts. For symmetry 1,
 inspect the appended TR k-star members. Complete omitted conjugate partners

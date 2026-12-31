@@ -6,6 +6,7 @@
 #include "dfpt_metal.h"
 #include "dfpt_pert.h"
 #include "dfpt_phon.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
 #include "dfpt_rho.h"
@@ -48,7 +49,7 @@ bool q_list_only(const DFPT_PW_InitContext &ctx)
 
 } // namespace
 
-std::string pw_state_error(const DFPT_PW_InitContext &ctx)
+std::string pw_state_error(const DFPT_PW_InitContext &ctx, bool distributed)
 {
     if (!ctx.ucell)
     {
@@ -98,10 +99,13 @@ std::string pw_state_error(const DFPT_PW_InitContext &ctx)
     {
         return "Ground-state wavefunctions must cover the k-point basis";
     }
+    // The distributed ground-state FFT requires local plane waves at each k.
+    // This condition does not apply to response shards or real-space slabs.
+    const int min_npw = distributed ? 1 : 0;
     for (int ik = 0; ik < nk; ++ik)
     {
         const int npw_k = wfc_basis.npwk[ik];
-        if (npw_k < 0 || npw_k > wfc_basis.npwk_max)
+        if (npw_k < min_npw || npw_k > wfc_basis.npwk_max)
         {
             return "Invalid local plane-wave count for the k-point basis";
         }
@@ -193,7 +197,27 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::require_q_converged(int q_idx) const
     return ResponseResult::success();
 }
 
+DFPT_PW::ResponseResult DFPT_PW::Impl::pool_result(const ResponseResult &local) const
+{
+#ifdef __MPI
+    const bool no_reason = !local.ok && local.message.empty();
+    const std::string reason = no_reason ? "PW response failed without a diagnostic" : local.message;
+    const std::string error = first_pw_error(reason);
+    if (!error.empty())
+    {
+        return ResponseResult::failure(error);
+    }
+#endif
+    return local;
+}
+
 DFPT_PW::ResponseResult DFPT_PW::verify_response_qualification() const
+{
+    const ResponseResult local = check_results();
+    return pimpl_->pool_result(local);
+}
+
+DFPT_PW::ResponseResult DFPT_PW::check_results() const
 {
     if (!pimpl_->wired())
     {

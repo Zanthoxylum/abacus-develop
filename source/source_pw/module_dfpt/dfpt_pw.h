@@ -221,6 +221,7 @@ class DFPT_PW
 
   private:
     friend class DFPTResponseTest;
+    ResponseResult check_results() const;
     std::unique_ptr<Impl> pimpl_;
 };
 

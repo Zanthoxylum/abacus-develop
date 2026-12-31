@@ -221,3 +221,24 @@ TEST(DFPTValidation, JointSpectrumUsesOnlyComputedEmptyBands)
     const std::vector<std::vector<double>> short_spectrum = {{-1.0}};
     EXPECT_NE(ModuleDFPT::response_spectrum_error(short_spectrum, 2).find("fewer states"), std::string::npos);
 }
+
+TEST(DFPTValidation, GammaPool)
+{
+    const int one_q = 1;
+    const int two_q = 2;
+    const int full_k = -1;
+    const int symmetry = 1;
+    const bool reduced = false;
+    const bool polar = false;
+    const ModuleBase::Vector3<double> gamma;
+    const ModuleBase::Vector3<double> finite_q(0.25, 0.0, 0.0);
+    using ModuleDFPT::gamma_pool_ok;
+    EXPECT_TRUE(gamma_pool_ok(one_q, gamma, full_k, reduced, polar));
+    EXPECT_FALSE(gamma_pool_ok(two_q, gamma, full_k, reduced, polar));
+    EXPECT_FALSE(gamma_pool_ok(one_q, finite_q, full_k, reduced, polar));
+    EXPECT_FALSE(gamma_pool_ok(one_q, gamma, symmetry, reduced, polar));
+    const bool tr_reduced = true;
+    const bool electric_field = true;
+    EXPECT_FALSE(gamma_pool_ok(one_q, gamma, full_k, tr_reduced, polar));
+    EXPECT_FALSE(gamma_pool_ok(one_q, gamma, full_k, reduced, electric_field));
+}
