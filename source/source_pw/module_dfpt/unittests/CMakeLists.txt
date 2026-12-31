@@ -155,14 +155,14 @@ addtest(
 
 addtest(
   TARGET MODULE_DFPT_xc_response_serial
-  LIBS dfpt_ut_xc ${fft_libs}
+  LIBS dfpt_ut_xc ${serial_pool} ${fft_libs}
   SOURCES test_dfpt_xc_response.cpp)
 
 if(ENABLE_LIBXC)
   # Libxc::xc supplies its own include search path for this target.
   addtest(
     TARGET MODULE_DFPT_xc_analytic_serial
-    LIBS dfpt_ut_xc ${fft_libs} Libxc::xc
+    LIBS dfpt_ut_xc ${serial_pool} ${fft_libs} Libxc::xc
     SOURCES test_dfpt_xc_analytic.cpp ../dfpt_xc_analytic.cpp)
 endif()
 
