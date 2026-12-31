@@ -13,6 +13,7 @@
 #include "dfpt_xc_response.h"
 #include "source_base/constants.h"
 #include "source_base/timer.h"
+#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 #include <array>
 #include <cmath>
@@ -207,6 +208,73 @@ bool DFPT_PW::Impl::has_nlcc() const
         }
     }
     return false;
+}
+
+DFPT_PW::ResponseResult DFPT_PW::Impl::init_mixing(
+    const std::vector<std::complex<double>> &v_sc_seed, std::vector<std::complex<double>> &v_sc_in_r) const
+{
+    const DFPT_Pool pool(*pw_rho_);
+    // Check the replicated parameters once, before different iteration limits
+    // or mixing methods can change the sequence of collective operations.
+    const bool potential = mix_type_ == "v_sc_plain" || mix_type_ == "v_sc_broyden";
+    const bool broyden = mix_type_ == "v_sc_broyden" || mix_type_ == "rho_broyden";
+    const bool kerker = mix_type_ == "rho_kerker";
+    const int controls = 8;
+    const std::array<double, controls> settings = {static_cast<double>(max_iter_), conv_thr_,
+        static_cast<double>(potential), static_cast<double>(broyden), static_cast<double>(kerker), mix_beta_,
+        static_cast<double>(broyden_ndim_), kerker_a2_};
+    std::array<double, controls> reference = {};
+    if (pool.rank() == 0)
+    {
+        reference = settings;
+    }
+    double *root_settings = reference.data();
+    pool.sum(root_settings, controls);
+    const bool bad_limit = max_iter_ < 1 || !std::isfinite(conv_thr_) || conv_thr_ <= 0.0;
+    const bool invalid = bad_limit || settings != reference;
+    if (pool.any(invalid))
+    {
+        return ResponseResult::failure("Invalid or inconsistent DFPT mixing controls in the FFT pool");
+    }
+    if (!potential)
+    {
+        return ResponseResult::success();
+    }
+
+    // A projected restart is optional. A zero-point slab cannot distinguish
+    // an absent seed from a complete one. Nonempty slabs decide together.
+    const int nrxx = pw_rho_->nrxx;
+    const bool populated = !v_sc_seed.empty();
+    const bool missing = nrxx > 0 && !populated;
+    const bool malformed = populated && static_cast<int>(v_sc_seed.size()) != nrxx;
+    const bool nonfinite = !finite_field(v_sc_seed);
+    enum
+    {
+        supplied,
+        absent,
+        wrong_size,
+        bad_value,
+        flags
+    };
+    int counts[flags] = {populated, missing, malformed, nonfinite};
+    pool.sum(counts, flags);
+    if (counts[bad_value])
+    {
+        return ResponseResult::failure("Non-finite screening potential seed");
+    }
+    if (counts[supplied] && !counts[absent] && !counts[wrong_size])
+    {
+        v_sc_in_r = v_sc_seed;
+    }
+    else
+    {
+        if (counts[supplied] && pool.rank() == 0)
+        {
+            ModuleBase::WARNING("DFPT_PW::solve_displacement", "v_sc seed size mismatch; ignoring");
+        }
+        v_sc_in_r.resize(nrxx);
+    }
+    return ResponseResult::success();
 }
 
 DFPT_PW::ResponseResult DFPT_PW::Impl::require_xc() const

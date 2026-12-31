@@ -2,12 +2,11 @@
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_convergence.h"
+#include "dfpt_mixing.h"
 #include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_xc_response.h"
-#include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
-#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 
 #include <cmath>
@@ -88,6 +87,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::assemble_v_sc(
     }
     std::vector<std::complex<double>> dv_ha_g;
     rho_.v_hartree_q(q_cart, drho_in_g, dv_ha_g);
+    const bool bad_hartree = dv_ha_g.size() != drho_in_g.size() || !finite_field(dv_ha_g);
+    if (pool.any(bad_hartree))
+    {
+        v_sc_r.clear();
+        return ResponseResult::failure("Invalid Hartree response on the local G basis");
+    }
     const int nrxx = pw_rho_->nrxx;
     v_sc_r.resize(nrxx);
     const std::complex<double> *vh_recip = dv_ha_g.data();
@@ -96,6 +101,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::assemble_v_sc(
     for (int ir = 0; ir < nrxx; ++ir)
     {
         v_sc_r[ir] += dvxc_r[ir];
+    }
+    const bool bad_potential = !finite_field(v_sc_r);
+    if (pool.any(bad_potential))
+    {
+        v_sc_r.clear();
+        return ResponseResult::failure("Non-finite screening potential");
     }
     return ResponseResult::success();
 }
@@ -180,44 +191,68 @@ void DFPT_PW::Impl::stash_converged_disp_response(
 namespace
 {
 
-void debug_iter_snapshot(
+void trace_fields(
+    const DFPT_Pool &pool,
     int iter,
-    const std::vector<std::complex<double>> &drho_in_g,
-    const std::vector<std::complex<double>> &v_sc_r,
-    int npw,
-    int nrxx)
+    const std::vector<std::complex<double>> &drho_g,
+    const std::vector<std::complex<double>> &v_sc_r)
 {
-    double dh = 0.0;
-    double dv = 0.0;
-    for (int ig = 0; ig < npw; ++ig)
+    constexpr int field_count = 2;
+    double norms[field_count] = {};
+    for (const std::complex<double> &rho_g : drho_g)
     {
-        dh += std::norm(drho_in_g[ig]);
+        norms[0] += std::norm(rho_g);
     }
-    for (int ir = 0; ir < nrxx; ++ir)
+    for (const std::complex<double> &v_sc : v_sc_r)
     {
-        dv += std::norm(v_sc_r[ir]);
+        norms[1] += std::norm(v_sc);
     }
-    std::cout << "DBG iter=" << iter << " |drho_in_g|=" << std::sqrt(dh) << " |v_sc_r|=" << std::sqrt(dv) << std::endl;
+    pool.sum(norms, field_count);
+    if (pool.rank() == 0)
+    {
+        std::cout << "DBG iter=" << iter << " |drho_in_g|=" << std::sqrt(norms[0])
+                  << " |v_sc_r|=" << std::sqrt(norms[1]) << std::endl;
+    }
 }
 
-void debug_h_consistency(
-    DFPT_HamiltShift &h, const std::vector<std::vector<std::complex<double>>> &occ_k, const std::vector<double> &eig)
+void trace_hamilton(
+    const DFPT_Pool &pool,
+    DFPT_HamiltShift &hamilton,
+    const std::vector<std::vector<std::complex<double>>> &occ_k,
+    const std::vector<double> &eig_ry)
 {
-    std::cout << "DBG occ_kq nstates=" << occ_k.size() << std::endl;
-    for (size_t m = 0; m < occ_k.size(); ++m)
+    if (pool.rank() == 0)
     {
-        h.set_shift(0.0);
-        std::vector<std::complex<double>> hp(occ_k[m].size());
-        h.apply(occ_k[m].data(), hp.data());
-        std::complex<double> dot(0.0, 0.0);
-        for (size_t i = 0; i < hp.size(); ++i)
+        std::cout << "DBG occ_kq nstates=" << occ_k.size() << std::endl;
+    }
+    for (size_t band = 0; band < occ_k.size(); ++band)
+    {
+        const double zero_shift = 0.0;
+        hamilton.set_shift(zero_shift);
+        const std::size_t npw = occ_k[band].size();
+        std::vector<std::complex<double>> hpsi_g(npw);
+        const std::complex<double> *psi = occ_k[band].data();
+        std::complex<double> *hpsi = hpsi_g.data();
+        hamilton.apply(psi, hpsi);
+        std::complex<double> energy{};
+        for (size_t ig = 0; ig < npw; ++ig)
         {
-            dot += std::conj(occ_k[m][i]) * hp[i];
+            energy += std::conj(psi[ig]) * hpsi[ig];
         }
-        std::cout << "DBG   <psi_" << m << "|H|psi_" << m << "> = " << dot.real() << " + i " << dot.imag()
-                  << "  (nscf eig " << (m < eig.size() ? eig[m] : 0.0) << ")" << std::endl;
-        std::cout << "DBG   <psi_" << m << "|T+Vnl|psi_" << m << "> = " << h.debug_t_vnl(occ_k[m]) << std::endl;
-        std::cout << "DBG   <psi_" << m << "|V(wfc-path)|psi_" << m << "> = " << h.debug_v_wfc(occ_k[m]) << std::endl;
+        // Both diagnostics may communicate. Only the output is rank restricted.
+        const double t_vnl = hamilton.debug_t_vnl(occ_k[band]);
+        const double v_loc = hamilton.debug_v_wfc(occ_k[band]);
+        constexpr int terms = 4;
+        double energies[terms] = {energy.real(), energy.imag(), t_vnl, v_loc};
+        pool.sum(energies, terms);
+        if (pool.rank() == 0)
+        {
+            const double eigenvalue = band < eig_ry.size() ? eig_ry[band] : 0.0;
+            std::cout << "DBG   <psi_" << band << "|H|psi_" << band << "> = " << energies[0] << " + i " << energies[1]
+                      << "  (nscf eig " << eigenvalue << ")" << std::endl;
+            std::cout << "DBG   <psi_" << band << "|T+Vnl|psi_" << band << "> = " << energies[2] << std::endl;
+            std::cout << "DBG   <psi_" << band << "|V(wfc-path)|psi_" << band << "> = " << energies[3] << std::endl;
+        }
     }
 }
 
@@ -246,13 +281,23 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
     const int npw = pw_rho_->npw;
     const int nk = gs_psi_.get_nk();
     const int nbands = gs_psi_.get_nbands();
-    const bool dbg = (getenv("DFPT_DEBUG") != nullptr);
+    const DFPT_Pool pool(*pw_rho_);
+    const bool trace_local = getenv("DFPT_DEBUG") != nullptr;
+    const bool dbg = pool.any(trace_local);
+    std::vector<std::complex<double>> v_sc_in_r;
+    const ResponseResult setup = init_mixing(v_sc_seed, v_sc_in_r);
+    if (!setup.ok)
+    {
+        return setup;
+    }
 
     pert_.build_dv(q_idx, iat, idir, data_);
     // The core response is fixed throughout this displacement solve.
     rho_.compute_drhoc(*ucell_, iat, idir, q_idx, data_);
     rho_.reset_mixing(q_idx);
-    data_.set_drho_g(q_idx, 0, std::vector<std::complex<double>>(npw, std::complex<double>(0.0, 0.0)));
+    const int spin = 0;
+    const std::vector<std::complex<double>> zero_g(npw);
+    data_.set_drho_g(q_idx, spin, zero_g);
 
     const int lin_max = data_.get_lin_max_iter();
     const double lin_thr = data_.get_lin_conv_thr();
@@ -261,32 +306,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
     double residual = 0.0;
     int n_iter_done = 0;
     std::vector<std::complex<double>> v_sc_r_last;
-    // Potential mixing and density mixing use different residual metrics.
+    // Each perturbation starts its own real-space potential history.
     const bool vsc_mode = (mix_type_ == "v_sc_plain" || mix_type_ == "v_sc_broyden");
-    std::vector<std::complex<double>> v_sc_in_r(nrxx, std::complex<double>(0.0, 0.0));
-    if (!v_sc_seed.empty())
+    std::unique_ptr<DFPT_Mixing> vsc_history;
+    if (mix_type_ == "v_sc_broyden")
     {
-        // Restart from the projected screening potential, if supplied.
-        if (static_cast<int>(v_sc_seed.size()) == nrxx)
-        {
-            v_sc_in_r = v_sc_seed;
-        }
-        else
-        {
-            ModuleBase::WARNING("DFPT_PW::solve_displacement", "v_sc seed size mismatch; ignoring");
-        }
-    }
-    // Real-space potentials and reciprocal-space densities need separate Broyden histories.
-    const bool vsc_broyden = (mix_type_ == "v_sc_broyden");
-    if (vsc_broyden && !vsc_broyden_)
-    {
-        vsc_broyden_.reset(new Base_Mixing::Broyden_Mixing(broyden_ndim_));
-    }
-    if (vsc_broyden)
-    {
-        vsc_broyden_->reset();
-        vsc_broyden_mdata_.reset(new Base_Mixing::Mixing_Data());
-        vsc_broyden_->init_mixing_data(*vsc_broyden_mdata_, nrxx, sizeof(std::complex<double>));
+        vsc_history.reset(new DFPT_Mixing(broyden_ndim_, mix_beta_));
     }
     for (int iter = 0; iter < max_iter_ && !converged; ++iter)
     {
@@ -299,7 +324,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
         }
         else
         {
-            const std::vector<std::complex<double>> drho_in_g = data_.get_drho_g(q_idx, 0);
+            const std::vector<std::complex<double>> drho_in_g = data_.get_drho_g(q_idx, spin);
             const ResponseResult screening = assemble_v_sc(q_idx, iat, q_cart, drho_in_g, v_sc_r);
             if (!screening.ok)
             {
@@ -308,9 +333,10 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
         }
         if (dbg)
         {
-            debug_iter_snapshot(iter, data_.get_drho_g(q_idx, 0), v_sc_r, npw, nrxx);
+            const std::vector<std::complex<double>> drho_g = data_.get_drho_g(q_idx, spin);
+            trace_fields(pool, iter, drho_g, v_sc_r);
         }
-        v_sc_r_last = vsc_mode ? v_sc_in_r : v_sc_r;
+        v_sc_r_last = v_sc_r;
 
         for (int ik = 0; ik < nk; ++ik)
         {
@@ -337,7 +363,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
                 last_q_ = q_idx;
                 if (dbg)
                 {
-                    debug_h_consistency(*hamilt_, occ_kq_[ik], eig_kq_[ik]);
+                    trace_hamilton(pool, *hamilt_, occ_kq_[ik], eig_kq_[ik]);
                 }
             }
             for (int ib = 0; ib < nbands; ++ib)
@@ -355,82 +381,36 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
         {
             // Mix the potential obtained from the output density.
             std::vector<std::complex<double>> v_sc_out_r;
-            const std::vector<std::complex<double>> drho_out_g = data_.get_drho_g(q_idx, 0);
+            const std::vector<std::complex<double>> drho_out_g = data_.get_drho_g(q_idx, spin);
             const ResponseResult screening = assemble_v_sc(q_idx, iat, q_cart, drho_out_g, v_sc_out_r);
             if (!screening.ok)
             {
                 return screening;
             }
-            if (vsc_broyden)
+            residual = DFPT_Mixing::defect(pool, v_sc_in_r, v_sc_out_r, nrxx);
+            if (std::isfinite(residual))
             {
-                // Broyden on the real-space potential: push, cal_coef, mix
-                std::function<void(std::complex<double> *)> screen = std::function<void(std::complex<double> *)>();
-                const double beta = mix_beta_;
-                std::function<void(std::complex<double> *, const std::complex<double> *, const std::complex<double> *)>
-                    mix_cb = std::function<void(
-                        std::complex<double> *, const std::complex<double> *, const std::complex<double> *)>(
-                        [nrxx, beta](
-                            std::complex<double> *out, const std::complex<double> *in, const std::complex<double> *F)
-                        {
-                            for (int i = 0; i < nrxx; ++i)
-                            {
-                                out[i] = in[i] + beta * F[i];
-                            }
-                        });
-                vsc_broyden_->push_data(*vsc_broyden_mdata_, v_sc_in_r.data(), v_sc_out_r.data(), screen, mix_cb, true);
-                vsc_broyden_->cal_coef(
-                    *vsc_broyden_mdata_, std::function<double(std::complex<double> *, std::complex<double> *)>(
-                                             [nrxx](std::complex<double> *a, std::complex<double> *b)
-                                             {
-                                                 double s = 0.0;
-                                                 for (int i = 0; i < nrxx; ++i)
-                                                 {
-                                                     s += (a[i] * std::conj(b[i])).real();
-                                                 }
-#ifdef __MPI
-                                                 // pool-global inner product: each rank sums
-                                                 // its FFT slab share only, and the Gram system
-                                                 // must be identical on every rank
-                                                 Parallel_Reduce::reduce_pool(s);
-#endif
-                                                 return s;
-                                             }));
-                // residual from the unmixed in/out difference; the norms
-                // are pool-global quantities (rank-local FFT slabs)
-                double dn2 = 0.0;
-                double o2 = 0.0;
-                for (int ir = 0; ir < nrxx; ++ir)
+                if (vsc_history)
                 {
-                    dn2 += std::norm(v_sc_out_r[ir] - v_sc_in_r[ir]);
-                    o2 += std::norm(v_sc_out_r[ir]);
+                    const bool mixed = vsc_history->broyden(pool, v_sc_in_r, v_sc_out_r, v_sc_in_r);
+                    if (!mixed)
+                    {
+                        return ResponseResult::failure("Invalid screening-potential mixing history in FFT pool");
+                    }
                 }
-#ifdef __MPI
-                Parallel_Reduce::reduce_pool(dn2);
-                Parallel_Reduce::reduce_pool(o2);
-#endif
-                residual = response_relative_residual(dn2, o2);
-                vsc_broyden_->mix_data(*vsc_broyden_mdata_, v_sc_in_r.data());
-            }
-            else
-            {
-                // plain beta mix on the real-space potential; the norms are
-                // pool-global quantities (rank-local FFT slabs)
-                double dn2 = 0.0;
-                double o2 = 0.0;
-                for (int ir = 0; ir < nrxx; ++ir)
+                else
                 {
-                    const std::complex<double> delta = v_sc_out_r[ir] - v_sc_in_r[ir];
-                    dn2 += std::norm(delta);
-                    o2 += std::norm(v_sc_out_r[ir]);
-                    v_sc_in_r[ir] += mix_beta_ * delta;
+                    for (int ir = 0; ir < nrxx; ++ir)
+                    {
+                        v_sc_in_r[ir] += mix_beta_ * (v_sc_out_r[ir] - v_sc_in_r[ir]);
+                    }
+                    const bool failed = !finite_field(v_sc_in_r);
+                    if (pool.any(failed))
+                    {
+                        return ResponseResult::failure("Non-finite mixed screening potential");
+                    }
                 }
-#ifdef __MPI
-                Parallel_Reduce::reduce_pool(dn2);
-                Parallel_Reduce::reduce_pool(o2);
-#endif
-                residual = response_relative_residual(dn2, o2);
             }
-            // the 2n+1 accumulation path reads the density from data_:
             // unlike the density-mixing branch, the v_sc loop never calls
             // mix_drho, so data_ still holds the last compute_drho output
             // (drho_out_g was read from it), which at convergence is the
@@ -441,11 +421,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
             rho_.mix_drho(q_idx, data_);
             residual = rho_.get_residual(q_idx, data_);
         }
-        // default iteration trace (GS-SCF style); the DFPT_DEBUG snapshots
-        // above stay opt-in diagnostics. Formatting goes through a local
-        // buffer so the stream flags/precision are never disturbed for
-        // the surrounding output (setprecision pollution degraded the
-        // DBG snapshots of the next iteration)
+        if (pool.rank() == 0)
         {
             std::ostringstream trace;
             trace << "  DFPT mix iter=" << std::setw(3) << std::right << iter + 1 << "/" << max_iter_
@@ -453,7 +429,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
                   << std::setprecision(1) << std::scientific << conv_thr_ << ")" << std::endl;
             std::cout << trace.str();
         }
-        if (dbg)
+        if (dbg && pool.rank() == 0)
         {
             std::cout << "DBG iter=" << iter << " residual=" << residual << " conv_thr=" << conv_thr_ << std::endl;
         }
@@ -468,9 +444,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_displacement(
         converged = (residual < conv_thr_);
         ++n_iter_done;
     }
-    // convergence summary in the efield-solve style; names the state
-    // explicitly instead of failing silently at max_iter; formatted in a
-    // local buffer for the same stream-state reason
+    if (pool.rank() == 0)
     {
         std::ostringstream summary;
         summary << "DFPT disp q=(" << q_frac.x << "," << q_frac.y << "," << q_frac.z << ") atom=" << iat + 1 << "("

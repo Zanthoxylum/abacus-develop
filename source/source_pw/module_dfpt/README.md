@@ -188,6 +188,13 @@ each shard, sums the real part of complex inner products within that
 basis pool and checks that every participant is on the same step.
 A new perturbation or a change of basis starts a fresh history.
 
+For displacement solves, the pool first agrees on the mixing and stopping
+parameters. All nonempty slabs must supply a compatible projected seed
+or the entire pool starts from zero. Only the valence density enters the
+Hartree potential. Its coefficients are checked before the inverse FFT,
+and the combined potential is checked before mixing. Diagnostics that
+transform wavefunctions run in the same order on every participant.
+
 ## Error reporting and output generation
 
 `DFPT_PW::run_report()` returns the first failed solve and its diagnostic
