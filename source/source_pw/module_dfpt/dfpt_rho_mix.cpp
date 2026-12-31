@@ -1,18 +1,9 @@
-// ============================================================
-// Response-density mixing family of DFPT_Rho: the per-q input/residual reset,
-// the plain / Kerker / Modified-Broyden mix_drho stack, and the
-// relative-residual getter. The companion tests live in
-// test_serial/dfpt_rho_serial_test.cpp; the response kernels
-// (compute_drho / drhoc / v_hartree_q) stay in dfpt_rho.cpp.
-// ============================================================
-
 #include "dfpt_convergence.h"
+#include "dfpt_mixing.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_rho.h"
 
-#include "source_base/module_mixing/broyden_mixing.h"
 #include "source_base/module_mixing/plain_mixing.h"
-#include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
 
@@ -42,168 +33,151 @@ void DFPT_Rho::reset_mixing(int q_idx)
     {
         residual_[q_idx] = std::numeric_limits<double>::infinity();
     }
-    // Broyden history is per (q, displacement-cycle): drop it so the next
-    // displacement starts fresh
-    if (q_idx < static_cast<int>(broyden_mdata_.size()))
+    if (q_idx < static_cast<int>(broyden_.size()))
     {
-        broyden_mdata_[q_idx].reset();
-    }
-    // the shared Broyden mixer must be reset on every valid cycle,
-    // independently of whether this q already has a history entry: when a
-    // new q is entered for the first time the mixer is still address-bound
-    // to the previous q's Mixing_Data, and its first push would exit
-    // through the one-object-one-data address guard (broyden_mixing.cpp)
-    if (broyden_mixer_ != nullptr)
-    {
-        broyden_mixer_->reset();
+        broyden_[q_idx].reset();
     }
     ModuleBase::timer::end("DFPT_Rho", "reset_mixing");
 }
 
-void DFPT_Rho::mix_drho(int q_idx, DFPT_PW_Data &data)
+void DFPT_Rho::mix_drho(int q_idx, DFPT_PW_Data &response)
 {
     ModuleBase::TITLE("DFPT_Rho", "mix_drho");
-    ModuleBase::timer::start("DFPT_Rho", "mix_drho");
+    ModuleBase::timer::Scope timer("DFPT_Rho", "mix_drho");
+    const double rejected = std::numeric_limits<double>::infinity();
     if (q_idx >= 0 && q_idx < static_cast<int>(residual_.size()))
     {
-        residual_[q_idx] = std::numeric_limits<double>::infinity();
+        residual_[q_idx] = rejected;
     }
-    if (mixer_ == nullptr || pw_rho_ == nullptr)
+    if (pw_rho_ == nullptr)
     {
-        ModuleBase::timer::end("DFPT_Rho", "mix_drho");
         return;
     }
-    const std::vector<std::complex<double>> out = data.get_drho_g(q_idx, 0);
-    if (out.empty() || static_cast<int>(out.size()) != pw_rho_->npw)
-    {
-        ModuleBase::timer::end("DFPT_Rho", "mix_drho");
-        return;
-    }
+    const DFPT_Pool pool(*pw_rho_);
     const int npw = pw_rho_->npw;
+    const int spin = 0;
+    const std::vector<std::complex<double>> drho_out_g = response.get_drho_g(q_idx, spin);
+    const bool wrong_size = npw <= 0 || drho_out_g.size() != static_cast<std::size_t>(npw);
+    const bool invalid = q_idx < 0 || mixer_ == nullptr || wrong_size || nspin_ < 1;
+    const bool fresh = q_idx >= 0 && (q_idx >= static_cast<int>(drho_in_.size()) || drho_in_[q_idx].empty());
+    const bool broyden = mix_type_ == "rho_broyden";
+    const bool kerker = mix_type_ == "rho_kerker";
+    const int flags = 4;
+    int counts[flags] = {invalid, fresh, broyden, kerker};
+    pool.sum(counts, flags);
+    // A local reset must not silently combine a zero seed with the old cycle.
+    const int ranks = pool.size();
+    if (counts[0] != 0)
+    {
+        return;
+    }
+    for (int flag = 1; flag < flags; ++flag)
+    {
+        if (counts[flag] != 0 && counts[flag] != ranks)
+        {
+            return;
+        }
+    }
     if (q_idx >= static_cast<int>(drho_in_.size()))
     {
-        drho_in_.resize(q_idx + 1);
-        residual_.resize(q_idx + 1, std::numeric_limits<double>::infinity());
+        const int nq = q_idx + 1;
+        drho_in_.resize(nq);
+        residual_.resize(nq, rejected);
     }
-    // first iteration starts from a zero input density
-    if (drho_in_[q_idx].empty())
+    if (fresh)
     {
-        drho_in_[q_idx].assign(1, std::vector<std::complex<double>>(npw, std::complex<double>(0.0, 0.0)));
+        drho_in_[q_idx].resize(nspin_);
+        drho_in_[q_idx][spin].resize(npw);
     }
-    const std::vector<std::complex<double>> &rin = drho_in_[q_idx][0];
-    std::vector<std::complex<double>> mixed(npw);
-    const double w2_floor = 1.0e-12; ///< empirical parameter: |G+q|^2 zero-shell guard (1/lat0^2, Kerker freeze)
+    std::vector<std::complex<double>> &drho_seed_g = drho_in_[q_idx][spin];
+    const double defect = DFPT_Mixing::defect(pool, drho_seed_g, drho_out_g, npw);
+    if (!std::isfinite(defect))
+    {
+        return;
+    }
+    std::vector<std::complex<double>> mixed;
     // the fractional q is needed both by the Kerker screen and by the
     // real-space manifest below; the q-shifted |G+q| convention matches
     // v_hartree_q (gcar + q_frac * recip, 1/lat0^2 units)
-    const ModuleBase::Vector3<double> q_frac = data.get_qvec(q_idx);
-    if (mix_type_ == "rho_broyden" && broyden_mixer_ != nullptr)
+    const ModuleBase::Vector3<double> q_frac = response.get_qvec(q_idx);
+    if (broyden)
     {
-        // Modified Broyden (Johnson 1988): maintain a per-q history of
-        // residual differences, solve a small least-squares each step
-        if (q_idx >= static_cast<int>(broyden_mdata_.size()))
+        if (q_idx >= static_cast<int>(broyden_.size()))
         {
-            broyden_mdata_.resize(q_idx + 1);
+            const int nq = q_idx + 1;
+            broyden_.resize(nq);
         }
-        if (broyden_mdata_[q_idx] == nullptr)
+        if (!broyden_[q_idx])
         {
-            broyden_mdata_[q_idx] = std::unique_ptr<Base_Mixing::Mixing_Data>(new Base_Mixing::Mixing_Data());
-            broyden_mixer_->init_mixing_data(*broyden_mdata_[q_idx], npw, sizeof(std::complex<double>));
+            broyden_[q_idx].reset(new DFPT_Mixing(broyden_ndim_, mix_beta_));
         }
-        Base_Mixing::Mixing_Data &mdata = *broyden_mdata_[q_idx];
-        // push the current in/out pair into the history, then solve for
-        // the Broyden coefficients and mix
-        std::function<void(std::complex<double> *)> screen = std::function<void(std::complex<double> *)>();
-        // the Broyden push_data calls mix(data, data_in, F) unconditionally
-        // (broyden_mixing.cpp:47, no nullptr guard): provide the plain
-        // preliminary mix data = data_in + beta * F
-        const double beta = mix_beta_;
-        std::function<void(std::complex<double> *, const std::complex<double> *, const std::complex<double> *)>
-            combine =
-                std::function<void(std::complex<double> *, const std::complex<double> *, const std::complex<double> *)>(
-                    [npw, beta](
-                        std::complex<double> *data, const std::complex<double> *data_in, const std::complex<double> *F)
-                    {
-                        for (int i = 0; i < npw; ++i)
-                        {
-                            data[i] = data_in[i] + beta * F[i];
-                        }
-                    });
-        broyden_mixer_->push_data(mdata, rin.data(), out.data(), screen, combine, true);
-        // the inner product is a pool-global quantity: each rank only
-        // holds its G-shell share, so the partial sum must be reduced
-        // before the Gram system is assembled (otherwise every rank
-        // solves a different least-squares problem)
-        broyden_mixer_->cal_coef(
-            mdata, std::function<double(std::complex<double> *, std::complex<double> *)>(
-                       [npw](std::complex<double> *a, std::complex<double> *b)
-                       {
-                           double s = 0.0;
-                           for (int i = 0; i < npw; ++i)
-                           {
-                               s += (a[i] * std::conj(b[i])).real();
-                           }
-#ifdef __MPI
-                           Parallel_Reduce::reduce_pool(s);
-#endif
-                           return s;
-                       }));
-        broyden_mixer_->mix_data(mdata, mixed.data());
+        if (!broyden_[q_idx]->broyden(pool, drho_seed_g, drho_out_g, mixed))
+        {
+            return;
+        }
     }
-    else if (mix_type_ == "rho_kerker")
+    else if (kerker)
     {
+        mixed.resize(npw);
+        const double w2_floor = 1.0e-12; // zero shell in 1/lat0^2
         const ModuleBase::Vector3<double> q_cart = q_frac * recip_matrix_;
-        std::vector<std::complex<double>> rin_s(npw);
+        std::vector<std::complex<double>> seed_s(npw);
         std::vector<std::complex<double>> out_s(npw);
         std::vector<std::complex<double>> mixed_s(npw);
         for (int ig = 0; ig < npw; ++ig)
         {
             const ModuleBase::Vector3<double> w = pw_rho_->gcar[ig] + q_cart;
             const double w2 = w * w;
-            // |G+q| = 0 harmonic: f = 0, frozen at rin (that harmonic is
+            // |G+q| = 0 harmonic: f = 0, frozen at the seed (that harmonic is
             // dropped by compute_drho, so both inputs are zero there)
             const double f = (w2 < w2_floor) ? 0.0 : w2 / (w2 + kerker_a2_);
-            rin_s[ig] = f * rin[ig];
-            out_s[ig] = f * out[ig];
+            seed_s[ig] = f * drho_seed_g[ig];
+            out_s[ig] = f * drho_out_g[ig];
         }
-        mixer_->plain_mix(
-            mixed_s.data(), rin_s.data(), out_s.data(), npw, std::function<void(std::complex<double> *)>());
-        // add back the screened-out part: mixed = rin + beta f (out - rin),
-        // i.e. a plain mix with the per-shell coefficient beta f_g while
-        // the stored density stays physical (not screen-scaled)
+        const std::function<void(std::complex<double> *)> screen;
+        std::complex<double> *screened = mixed_s.data();
+        const std::complex<double> *seed_ptr = seed_s.data();
+        const std::complex<double> *out_ptr = out_s.data();
+        mixer_->plain_mix(screened, seed_ptr, out_ptr, npw, screen);
+        // Retain the unscreened seed, so only the density change is damped.
         for (int ig = 0; ig < npw; ++ig)
         {
-            mixed[ig] = rin[ig] + (mixed_s[ig] - rin_s[ig]);
+            mixed[ig] = drho_seed_g[ig] + (mixed_s[ig] - seed_s[ig]);
         }
     }
     else
     {
-        mixer_->plain_mix(mixed.data(), rin.data(), out.data(), npw, std::function<void(std::complex<double> *)>());
+        mixed.resize(npw);
+        const std::function<void(std::complex<double> *)> screen;
+        std::complex<double> *mixed_ptr = mixed.data();
+        const std::complex<double> *seed_ptr = drho_seed_g.data();
+        const std::complex<double> *out_ptr = drho_out_g.data();
+        mixer_->plain_mix(mixed_ptr, seed_ptr, out_ptr, npw, screen);
     }
-    // relative residual ||out - in|| / ||out||; the norms are pool-global
-    // quantities (each rank sums its G shells only)
-    double dn2 = 0.0;
-    double o2 = 0.0;
-    for (int ig = 0; ig < npw; ++ig)
+    if (!broyden)
     {
-        dn2 += std::norm(out[ig] - rin[ig]);
-        o2 += std::norm(out[ig]);
+        const bool failed = !finite_field(mixed);
+        if (pool.any(failed))
+        {
+            return;
+        }
     }
-#ifdef __MPI
-    Parallel_Reduce::reduce_pool(dn2);
-    Parallel_Reduce::reduce_pool(o2);
-#endif
-    residual_[q_idx] = response_relative_residual(dn2, o2);
-    drho_in_[q_idx][0] = mixed;
-    data.set_drho_g(q_idx, 0, mixed);
-
-    // rebuild the real-space manifest from the mixed coefficients (q = 0:
-    // completed coefficients are the full real response; otherwise the
-    // one-sided 2 Re[e^{i q r} A(r)] manifest)
     std::vector<double> drho_r;
     make_drho_r_(mixed, q_frac, drho_r);
-    data.set_drho_r(q_idx, 0, drho_r);
-    ModuleBase::timer::end("DFPT_Rho", "mix_drho");
+    bool failed = false;
+    for (const double density : drho_r)
+    {
+        failed = failed || !std::isfinite(density);
+    }
+    if (pool.any(failed))
+    {
+        reset_mixing(q_idx);
+        return;
+    }
+    residual_[q_idx] = defect;
+    drho_seed_g.swap(mixed);
+    response.set_drho_g(q_idx, spin, drho_seed_g);
+    response.set_drho_r(q_idx, spin, drho_r);
 }
 
 double DFPT_Rho::get_residual(int q_idx, DFPT_PW_Data &data) const

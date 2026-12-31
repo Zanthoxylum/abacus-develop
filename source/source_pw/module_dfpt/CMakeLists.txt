@@ -26,6 +26,7 @@ set(SOURCES
     dfpt_nscf.cpp
     dfpt_rho.cpp
     dfpt_rho_mix.cpp
+    dfpt_mixing.cpp
     dfpt_xc_response.cpp
     dfpt_phon.cpp
     dfpt_phon_asr.cpp
@@ -50,6 +51,7 @@ set(HEADERS
     dfpt_symm_q.h
     dfpt_response_mesh.h
     dfpt_rho.h
+    dfpt_mixing.h
     dfpt_phon.h
     dfpt_q0.h
     dfpt_metal.h

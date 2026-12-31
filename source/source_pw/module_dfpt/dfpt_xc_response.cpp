@@ -1,4 +1,5 @@
 #include "dfpt_xc_response.h"
+#include "dfpt_convergence.h"
 
 #include "dfpt_pool.h"
 
@@ -36,18 +37,6 @@ bool valid_xc_grid(const ModulePW::PW_Basis &basis)
     }
     const bool has_slabs = basis.startz && basis.numz;
     return has_slabs && basis.startz[rank] == basis.startz_current && basis.numz[rank] == basis.nplane;
-}
-
-bool finite_xc_field(const std::vector<std::complex<double>> &field)
-{
-    for (const std::complex<double> &amplitude : field)
-    {
-        if (!std::isfinite(amplitude.real()) || !std::isfinite(amplitude.imag()))
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &response_basis)
@@ -201,7 +190,7 @@ bool compute_dvxc(
         checks
     };
     int counts[checks] = {};
-    counts[invalid] = !usable || !finite_q || !finite_xc_field(drho_r);
+    counts[invalid] = !usable || !finite_q || !finite_field(drho_r);
     counts[gga_ranks] = xc_kernel.func_type == gga;
     pool.sum(counts, checks);
     const bool mixed = counts[gga_ranks] != 0 && counts[gga_ranks] != pool.size();
@@ -222,7 +211,7 @@ bool compute_dvxc(
     {
         gga_potential(xc_kernel, response_basis, q_cart, drho_r, potential);
     }
-    const bool failed = !finite_xc_field(potential);
+    const bool failed = !finite_field(potential);
     if (pool.any(failed))
     {
         return false;

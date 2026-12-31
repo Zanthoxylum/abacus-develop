@@ -1,4 +1,5 @@
 // Ground-state wiring and occupied Gamma projectors.
+#include "dfpt_convergence.h"
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_kq_basis.h"
@@ -269,10 +270,10 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::check_xc_drho(
     };
     const bool with_core = drhoc_g != nullptr;
     int counts[checks] = {};
-    counts[bad_val] = static_cast<int>(drho_g.size()) != npw || !finite_xc_field(drho_g);
+    counts[bad_val] = static_cast<int>(drho_g.size()) != npw || !finite_field(drho_g);
     if (with_core)
     {
-        counts[bad_core] = static_cast<int>(drhoc_g->size()) != npw || !finite_xc_field(*drhoc_g);
+        counts[bad_core] = static_cast<int>(drhoc_g->size()) != npw || !finite_field(*drhoc_g);
     }
     counts[core_ranks] = with_core;
     counts[bad_grid] = !xc_ || npw <= 0 || pw_rho_->gamma_only || !valid_xc_grid(*pw_rho_);

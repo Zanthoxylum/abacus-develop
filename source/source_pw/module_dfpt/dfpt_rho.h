@@ -15,14 +15,13 @@
 namespace Base_Mixing
 {
 class Plain_Mixing;
-class Broyden_Mixing;
-class Mixing_Data;
 } // namespace Base_Mixing
 
 namespace ModuleDFPT
 {
 
 class DFPT_KQ_Basis;
+class DFPT_Mixing;
 
 /**
  * @brief First-order density response (C3).
@@ -123,7 +122,7 @@ class DFPT_Rho
         int q_idx,
         DFPT_PW_Data &data);
 
-    void mix_drho(int q_idx, DFPT_PW_Data &data);
+    void mix_drho(int q_idx, DFPT_PW_Data &response);
 
     /// C7: drop the mixing state of q_idx so the next perturbation at the
     /// same q restarts from a zero input density (the drho_in slot is
@@ -179,12 +178,8 @@ class DFPT_Rho
     double kerker_a2_ = 0.0;
 
     std::unique_ptr<Base_Mixing::Plain_Mixing> mixer_;
-    ///< Broyden mixer for the broyden mix_type (separate from the plain
-    /// mixer because their interfaces differ: Broyden needs push_data +
-    /// cal_coef before each mix, with internal history state)
-    std::unique_ptr<Base_Mixing::Broyden_Mixing> broyden_mixer_;
-    ///< Broyden mixing data (per q, reset by reset_mixing)
-    std::vector<std::unique_ptr<Base_Mixing::Mixing_Data>> broyden_mdata_;
+    int broyden_ndim_ = 0;
+    std::vector<std::unique_ptr<DFPT_Mixing>> broyden_;
 
     /// mixing state, q-shifted coefficients on the rho grid, [q][spin]
     std::vector<std::vector<std::vector<std::complex<double>>>> drho_in_;

@@ -1,9 +1,9 @@
 #include "dfpt_rho.h"
 
 #include "dfpt_kq_basis.h"
+#include "dfpt_mixing.h"
 #include "source_base/constants.h"
 #include "source_base/global_function.h"
-#include "source_base/module_mixing/broyden_mixing.h"
 #include "source_base/module_mixing/plain_mixing.h"
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
@@ -32,6 +32,10 @@ void DFPT_Rho::init(const Config &cfg, double core_ggecut)
 {
     ModuleBase::TITLE("DFPT_Rho", "init");
     ModuleBase::timer::start("DFPT_Rho", "init");
+    // Rebinding may change ownership even if the local sizes are unchanged.
+    drho_in_.clear();
+    residual_.clear();
+    broyden_.clear();
     nspin_ = cfg.nspin;
     nrxx_ = cfg.nrxx;
     pw_rho_ = cfg.pw_rho;
@@ -58,7 +62,7 @@ void DFPT_Rho::init(const Config &cfg, double core_ggecut)
         {
             ModuleBase::WARNING_QUIT("DFPT_Rho", "broyden_ndim must be >= 1 for rho_broyden mixing");
         }
-        broyden_mixer_.reset(new Base_Mixing::Broyden_Mixing(cfg.broyden_ndim));
+        broyden_ndim_ = cfg.broyden_ndim;
     }
     ModuleBase::timer::end("DFPT_Rho", "init");
 }
@@ -137,9 +141,11 @@ void DFPT_Rho::make_drho_r_(
         {
             for (int iy = 0; iy < pw_rho_->ny; ++iy)
             {
-                for (int iz = 0; iz < pw_rho_->nz; ++iz)
+                // The FFT slab is indexed locally, but the Bloch phase uses the global z plane.
+                for (int iz_local = 0; iz_local < pw_rho_->nplane; ++iz_local)
                 {
-                    const int ir = (ix * pw_rho_->ny + iy) * pw_rho_->nz + iz;
+                    const int ir = (ix * pw_rho_->ny + iy) * pw_rho_->nplane + iz_local;
+                    const int iz = pw_rho_->startz_current + iz_local;
                     const double theta =
                         ModuleBase::TWO_PI *
                         (q_frac.x * ix / pw_rho_->nx + q_frac.y * iy / pw_rho_->ny + q_frac.z * iz / pw_rho_->nz);

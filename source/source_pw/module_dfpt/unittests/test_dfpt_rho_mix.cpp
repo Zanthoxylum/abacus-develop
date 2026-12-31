@@ -398,3 +398,28 @@ TEST_F(DFPTRhoMixTest, BroydenResetMixingAllowsFreshQAndSameQCycle)
         EXPECT_NEAR(mixed_q0[ig].imag(), 0.4 * out[ig].imag(), 1.0e-12);
     }
 }
+
+TEST_F(DFPTRhoMixTest, RetryDensity)
+{
+    const int q_idx = 0;
+    const int spin = 0;
+    const double beta = 0.4;
+    const std::complex<double> wave(2.0, -1.0);
+    const std::vector<std::complex<double>> drho_g(pw_rho_.npw, wave);
+    data_.set_drho_g(q_idx, spin, drho_g);
+    rho_.mix_drho(q_idx, data_);
+    std::vector<std::complex<double>> truncated = drho_g;
+    truncated.pop_back();
+    data_.set_drho_g(q_idx, spin, truncated);
+    rho_.mix_drho(q_idx, data_);
+    const double rejected = rho_.get_residual(q_idx, data_);
+    EXPECT_TRUE(std::isinf(rejected));
+    const std::vector<std::complex<double>> retained = data_.get_drho_g(q_idx, spin);
+    EXPECT_EQ(retained, truncated);
+    data_.set_drho_g(q_idx, spin, drho_g);
+    rho_.mix_drho(q_idx, data_);
+    const double residual = rho_.get_residual(q_idx, data_);
+    const double expected = 1.0 - beta;
+    const double tol = 1.0e-12;
+    EXPECT_NEAR(residual, expected, tol);
+}
