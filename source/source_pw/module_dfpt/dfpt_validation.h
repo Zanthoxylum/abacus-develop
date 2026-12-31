@@ -10,6 +10,9 @@
 namespace ModuleDFPT
 {
 
+/// Return an empty diagnostic for a supported world size, irrespective of pool size.
+const char *pw_rank_error(int world_size);
+
 /// A response calculation requires a converged ground-state SCF endpoint.
 void validate_scf_convergence(bool converged);
 
