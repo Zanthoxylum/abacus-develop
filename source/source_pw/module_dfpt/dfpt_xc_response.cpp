@@ -3,6 +3,7 @@
 #include "dfpt_pool.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 
 namespace ModuleDFPT
@@ -37,6 +38,18 @@ bool valid_xc_grid(const ModulePW::PW_Basis &basis)
     return has_slabs && basis.startz[rank] == basis.startz_current && basis.numz[rank] == basis.nplane;
 }
 
+bool finite_xc_field(const std::vector<std::complex<double>> &field)
+{
+    for (const std::complex<double> &amplitude : field)
+    {
+        if (!std::isfinite(amplitude.real()) || !std::isfinite(amplitude.imag()))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &response_basis)
 {
     if (xc_kernel.ground_basis == nullptr)
@@ -46,16 +59,23 @@ bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &
     // PW_Basis orders each slab by (ix * ny + iy) * nplane + iz_local.
     // The reciprocal support and its ordering can differ at finite q.
     const ModulePW::PW_Basis &ground = *xc_kernel.ground_basis;
+#ifdef __MPI
+    if (ground.pool_world != response_basis.pool_world)
+    {
+        return false;
+    }
+#endif
+    const bool same_rank = ground.poolrank == response_basis.poolrank && ground.poolnproc == response_basis.poolnproc;
     const bool same_cell = ground.lat0 == response_basis.lat0 && ground.latvec == response_basis.latvec;
     const bool same_grid =
         ground.nx == response_basis.nx && ground.ny == response_basis.ny && ground.nz == response_basis.nz;
     const bool same_slab = ground.startz_current == response_basis.startz_current &&
                            ground.nplane == response_basis.nplane && ground.nrxx == response_basis.nrxx;
-    if (!same_cell || !same_grid || !same_slab)
+    if (!same_rank || !same_cell || !same_grid || !same_slab)
     {
         return false;
     }
-    if (ground.nx <= 0 || ground.ny <= 0 || ground.nz <= 0 || ground.nrxx < 0)
+    if (!valid_xc_grid(response_basis))
     {
         return false;
     }
@@ -72,8 +92,8 @@ bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &
     {
         return false;
     }
-    const bool missing_g = response_basis.npw > 0 && response_basis.gcar == nullptr;
-    if (response_basis.gamma_only || missing_g || response_basis.npwtot <= 0 || response_basis.npw < 0)
+    const bool missing_g = response_basis.npw <= 0 || !response_basis.gcar;
+    if (response_basis.gamma_only || missing_g || response_basis.npwtot <= 0)
     {
         return false;
     }
@@ -87,31 +107,16 @@ bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &
     return xc_kernel.k_sr.size() == nrxx && xc_kernel.k_ss.size() == nrxx && xc_kernel.k_s.size() == nrxx;
 }
 
-bool compute_dvxc(
+namespace
+{
+void gga_potential(
     const XC_First_Order &xc_kernel,
     const ModulePW::PW_Basis &response_basis,
     const ModuleBase::Vector3<double> &q_cart,
     const std::vector<std::complex<double>> &drho_r,
     std::vector<std::complex<double>> &dvxc_r)
 {
-    if (!valid_xc_kernel(xc_kernel, response_basis))
-    {
-        return false;
-    }
-    if (&drho_r == &dvxc_r || drho_r.size() != xc_kernel.k_rr.size() || dvxc_r.size() != drho_r.size())
-    {
-        return false;
-    }
     const int nrxx = response_basis.nrxx;
-    if (xc_kernel.func_type == lda)
-    {
-        for (int ir = 0; ir < nrxx; ++ir)
-        {
-            dvxc_r[ir] = xc_kernel.k_rr[ir] * drho_r[ir];
-        }
-        return true;
-    }
-
     // Both derivatives act on the Bloch field with K = (G + q) * 2 pi / lat0 in bohr^-1.
     const int npw = response_basis.npw;
     std::vector<std::complex<double>> drho_g(npw);
@@ -164,7 +169,9 @@ bool compute_dvxc(
             div_g[ig] += std::complex<double>(0.0, gq_axis) * flux_g[ig];
         }
     }
-    std::vector<std::complex<double>> div_r(nrxx);
+    // All three flux components have been transformed. Reuse the slab for the divergence.
+    std::vector<std::complex<double>> div_r;
+    div_r.swap(flux_r);
     const std::complex<double> *div_recip = div_g.data();
     std::complex<double> *div_real = div_r.data();
     response_basis.recip2real(div_recip, div_real);
@@ -172,6 +179,55 @@ bool compute_dvxc(
     {
         dvxc_r[ir] -= div_r[ir];
     }
+}
+} // namespace
+
+bool compute_dvxc(
+    const XC_First_Order &xc_kernel,
+    const ModulePW::PW_Basis &response_basis,
+    const ModuleBase::Vector3<double> &q_cart,
+    const std::vector<std::complex<double>> &drho_r,
+    std::vector<std::complex<double>> &dvxc_r)
+{
+    const DFPT_Pool pool(response_basis);
+    const bool sizes_ok = drho_r.size() == xc_kernel.k_rr.size() && dvxc_r.size() == drho_r.size();
+    const bool usable = sizes_ok && &drho_r != &dvxc_r && valid_xc_kernel(xc_kernel, response_basis);
+    const bool finite_q = std::isfinite(q_cart.x) && std::isfinite(q_cart.y) && std::isfinite(q_cart.z);
+    // A valid LDA shard must not return while its peers start GGA transforms.
+    enum
+    {
+        invalid,
+        gga_ranks,
+        checks
+    };
+    int counts[checks] = {};
+    counts[invalid] = !usable || !finite_q || !finite_xc_field(drho_r);
+    counts[gga_ranks] = xc_kernel.func_type == gga;
+    pool.sum(counts, checks);
+    const bool mixed = counts[gga_ranks] != 0 && counts[gga_ranks] != pool.size();
+    if (counts[invalid] || mixed)
+    {
+        return false;
+    }
+    const int nrxx = response_basis.nrxx;
+    std::vector<std::complex<double>> potential(nrxx);
+    if (xc_kernel.func_type == lda)
+    {
+        for (int ir = 0; ir < nrxx; ++ir)
+        {
+            potential[ir] = xc_kernel.k_rr[ir] * drho_r[ir];
+        }
+    }
+    else
+    {
+        gga_potential(xc_kernel, response_basis, q_cart, drho_r, potential);
+    }
+    const bool failed = !finite_xc_field(potential);
+    if (pool.any(failed))
+    {
+        return false;
+    }
+    dvxc_r.swap(potential);
     return true;
 }
 

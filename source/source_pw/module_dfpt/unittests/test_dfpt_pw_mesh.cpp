@@ -57,6 +57,18 @@ TEST_F(DFPTResponseTest, FiniteQConvergesWithAdequateBudgets)
     EXPECT_EQ(dpsi_z[gamma_k][occ_band], data().get_dpsi(finite_q_idx, gamma_k, occ_band));
 }
 
+TEST_F(DFPTResponseTest, FiniteQRestoresTheGroundStateAfterAnInvalidKernel)
+{
+    const double last_rr = xc_kernel_.k_rr.back();
+    xc_kernel_.k_rr.pop_back();
+    const DFPT_PW::ResponseResult rejected = run_finite_q();
+    expect_failure(rejected, "Invalid DFPT XC fields");
+    EXPECT_TRUE(data().get_vsc_r(first_atom, x_dir).empty());
+    xc_kernel_.k_rr.push_back(last_rr);
+    const DFPT_PW::ResponseResult retry = run_finite_q();
+    ASSERT_TRUE(retry.ok) << retry.message;
+}
+
 TEST_F(DFPTResponseTest, FiniteQRejectsMissingIncomingStates)
 {
     wfc_.npwk[gamma_k] = 0;

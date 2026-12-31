@@ -72,6 +72,19 @@ double DFPT_Pool::max(double scale) const
     return scale;
 }
 
+void DFPT_Pool::sum(int *counts, int count) const
+{
+#ifdef __MPI
+    if (pool_.size() > 1)
+    {
+        pool_.sum(counts, count);
+    }
+#else
+    (void)counts;
+    (void)count;
+#endif
+}
+
 void DFPT_Pool::sum(double *coeffs, int count) const
 {
 #ifdef __MPI

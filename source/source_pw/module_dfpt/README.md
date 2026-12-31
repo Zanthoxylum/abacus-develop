@@ -17,6 +17,15 @@ weights and the need for an NLCC potential. A GGA kernel uses one forward
 and three inverse transforms even on empty slabs. Each rank retains only
 its own gradient and derivative values. LDA needs no gradient transforms.
 
+Screening and NLCC displacement columns check the valence and optional
+core response before the first inverse transform. Only valence contributes
+to Hartree screening. The XC operator checks real-space ownership and
+the choice of LDA or GGA across the response pool. A GGA application
+uses the current G+q for both derivatives, with four forward and four
+inverse transforms. Failed applications preserve the caller's output.
+The driver discards a failed field before Hartree screening or another
+displacement column.
+
 The response implementation currently supports single-rank, nonmagnetic,
 insulating NC-pseudopotential calculations. It rejects an unconverged GS SCF
 endpoint and an occupied/empty degeneracy or inversion, including a degenerate

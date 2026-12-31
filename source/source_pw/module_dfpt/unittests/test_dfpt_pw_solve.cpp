@@ -3,6 +3,7 @@
 #include "source_pw/module_dfpt/dfpt_pw_impl.h"
 
 #include <iostream>
+#include <limits>
 
 namespace ModuleDFPT
 {
@@ -130,6 +131,30 @@ TEST_F(DFPTResponseTest, ScreeningRequiresBothDensitiesForNlcc)
     drho_g.clear();
     const DFPT_PW::ResponseResult no_val = solver.assemble_v_sc(iq, atom, gamma, drho_g, dv_r);
     expect_failure(no_val, "valence density response");
+}
+
+TEST_F(DFPTResponseTest, ScreeningDropsFailedFieldsBeforeRetry)
+{
+    const int iq = 0;
+    const int fixed_ions = -1;
+    const ModuleBase::Vector3<double> gamma;
+    std::vector<std::complex<double>> drho_g(rho_.npw);
+    std::vector<std::complex<double>> v_sc_r(rho_.nrxx);
+    DFPT_PW::Impl &solver = impl();
+    drho_g.front() = std::numeric_limits<double>::infinity();
+    const DFPT_PW::ResponseResult invalid = solver.assemble_v_sc(iq, fixed_ions, gamma, drho_g, v_sc_r);
+    expect_failure(invalid, "valence density response");
+    EXPECT_TRUE(v_sc_r.empty());
+    drho_g.front() = 0.0;
+    xc_kernel_.k_rr.back() = std::numeric_limits<double>::quiet_NaN();
+    const DFPT_PW::ResponseResult bad_xc = solver.assemble_v_sc(iq, fixed_ions, gamma, drho_g, v_sc_r);
+    expect_failure(bad_xc, "Invalid DFPT XC");
+    EXPECT_TRUE(v_sc_r.empty());
+    xc_kernel_.k_rr.back() = 0.0;
+    const DFPT_PW::ResponseResult retry = solver.assemble_v_sc(iq, fixed_ions, gamma, drho_g, v_sc_r);
+    ASSERT_TRUE(retry.ok) << retry.message;
+    const std::vector<std::complex<double>> zero_r(rho_.nrxx);
+    EXPECT_EQ(v_sc_r, zero_r);
 }
 
 TEST_F(DFPTResponseTest, MissingKernelRejectsWiredDriver)

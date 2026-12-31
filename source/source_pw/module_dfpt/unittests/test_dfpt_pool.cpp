@@ -77,6 +77,11 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
 
     const int last_rank = basis.poolnproc - 1;
     const bool failed = basis.poolrank == last_rank;
+    const int checks = 2;
+    int votes[checks] = {1, failed};
+    pool.sum(votes, checks);
+    EXPECT_EQ(votes[0], pool_size);
+    EXPECT_EQ(votes[1], 1);
     const double scale = basis.poolrank + 0.5;
     const double max_scale = last_rank + 0.5;
     const bool any_failure = pool.any(failed);
