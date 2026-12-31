@@ -4,6 +4,7 @@
 #include "source_base/matrix3.h"
 
 #include <complex>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -129,6 +130,36 @@ TEST(DFPTXcResponse, FullGridAtQ)
     EXPECT_FALSE(ModuleDFPT::valid_xc_kernel(kernel, response));
 }
 
+TEST(DFPTXcResponse, RejectsNonfiniteFieldsWithoutReplacingThePotential)
+{
+    ModulePW::PW_Basis ground;
+    const bool full_pw = false;
+    setup_fft(ground, full_pw);
+    ModuleDFPT::XC_First_Order kernel;
+    kernel.ground_basis = &ground;
+    kernel.func_type = lda;
+    kernel.k_rr.assign(ground.nrxx, local_xc);
+    const std::complex<double> amplitude(2.0, -0.1);
+    std::vector<std::complex<double>> drho_r(ground.nrxx, amplitude);
+    std::vector<std::complex<double>> potential = drho_r;
+    const std::vector<std::complex<double>> previous = potential;
+    const double largest = std::numeric_limits<double>::max();
+    kernel.k_rr.back() = largest;
+    EXPECT_FALSE(ModuleDFPT::compute_dvxc(kernel, ground, gamma, drho_r, potential));
+    EXPECT_EQ(potential, previous);
+    kernel.k_rr.back() = local_xc;
+    drho_r.front() = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(ModuleDFPT::compute_dvxc(kernel, ground, gamma, drho_r, potential));
+    EXPECT_EQ(potential, previous);
+    drho_r.front() = amplitude;
+    ASSERT_TRUE(ModuleDFPT::compute_dvxc(kernel, ground, gamma, drho_r, potential));
+    const std::complex<double> expected = local_xc * amplitude;
+    for (const std::complex<double> &dvxc : potential)
+    {
+        EXPECT_EQ(dvxc, expected);
+    }
+}
+
 TEST(DFPTXcResponse, InvalidFields)
 {
     ModulePW::PW_Basis ground;
@@ -154,7 +185,13 @@ TEST(DFPTXcResponse, InvalidFields)
     ++response.startz_current;
     EXPECT_FALSE(ModuleDFPT::compute_dvxc(kernel, response, gamma, drho_r, dvxc_r));
     EXPECT_EQ(dvxc_r, drho_r);
+    ++ground.startz_current;
+    EXPECT_FALSE(ModuleDFPT::compute_dvxc(kernel, response, gamma, drho_r, dvxc_r));
+    --ground.startz_current;
     --response.startz_current;
+    ++ground.poolrank;
+    EXPECT_FALSE(ModuleDFPT::valid_xc_kernel(kernel, response));
+    --ground.poolrank;
     ++response.nx;
     EXPECT_FALSE(ModuleDFPT::valid_xc_kernel(kernel, response));
     --response.nx;

@@ -27,10 +27,13 @@ class XC_First_Order
 /// Check the charge FFT partition against its established PW pool.
 bool valid_xc_grid(const ModulePW::PW_Basis &basis);
 
+/// Local checks for the periodic density and its response potential.
+bool finite_xc_field(const std::vector<std::complex<double>> &field);
 bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &response_basis);
 
 /// Apply the kernel to a periodic complex amplitude. q_cart is in units of 2 pi / lat0.
-/// Both arrays must span the local grid. Invalid or aliased arrays leave dvxc_r unchanged.
+/// Collective on the established response pool. Both arrays must span the
+/// local grid. Failure leaves dvxc_r unchanged on all participants.
 bool compute_dvxc(
     const XC_First_Order &xc_kernel,
     const ModulePW::PW_Basis &response_basis,

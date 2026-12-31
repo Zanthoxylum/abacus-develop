@@ -1,5 +1,6 @@
 // Solve the polar response and all displacement columns for each q before
 // assembling its force constants, Born charges and phonon spectrum.
+#include "dfpt_pool.h"
 #include "dfpt_pw_impl.h"
 #include "dfpt_symm.h"
 #include "dfpt_validation.h"
@@ -112,6 +113,14 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_displacement_irrep_pass(int q_idx, in
     // the valence response of atoms without a core correction.
     std::vector<std::vector<std::complex<double>>> dvxc_modes_r;
     const bool nlcc_any = has_nlcc();
+    const DFPT_Pool pool(*pw_rho_);
+    const int one_flag = 1;
+    int need_table = nlcc_any;
+    pool.sum(&need_table, one_flag);
+    if (need_table != 0 && need_table != pool.size())
+    {
+        return ResponseResult::failure("Inconsistent NLCC displacement table requirements");
+    }
     if (nlcc_any)
     {
         const ModuleBase::Vector3<double> q_cart = q_frac * ucell_->G;

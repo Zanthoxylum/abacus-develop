@@ -36,6 +36,7 @@ class DFPT_Pool
     /// The operator checks replicated dimensions before its first reduction.
     /// All ranks supply the same number of coefficients in the same order.
     /// A nonzero count requires a valid buffer. Counts are nonnegative.
+    void sum(int *counts, int count) const;
     void sum(double *coeffs, int count) const;
     void sum(std::vector<std::complex<double>> &overlaps) const;
 

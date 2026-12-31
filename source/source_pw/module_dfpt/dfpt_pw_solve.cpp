@@ -2,6 +2,7 @@
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_convergence.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_xc_response.h"
 #include "source_base/parallel_reduce.h"
@@ -26,16 +27,13 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::xc_potential(
     const std::vector<std::complex<double>> *drhoc_g,
     std::vector<std::complex<double>> &dvxc_r) const
 {
-    const int npw = pw_rho_->npw;
+    const ResponseResult density = check_xc_drho(drho_g, drhoc_g);
+    if (!density.ok)
+    {
+        dvxc_r.clear();
+        return density;
+    }
     const int nrxx = pw_rho_->nrxx;
-    if (static_cast<int>(drho_g.size()) != npw)
-    {
-        return ResponseResult::failure("Missing valence density response for XC");
-    }
-    if (drhoc_g != nullptr && static_cast<int>(drhoc_g->size()) != npw)
-    {
-        return ResponseResult::failure("Missing core density response for XC");
-    }
     std::vector<std::complex<double>> drho_r(nrxx);
     const std::complex<double> *val_recip = drho_g.data();
     std::complex<double> *val_real = drho_r.data();
@@ -52,8 +50,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::xc_potential(
         }
     }
     dvxc_r.resize(nrxx);
-    if (xc_ == nullptr || !compute_dvxc(*xc_, *pw_rho_, q_cart, drho_r, dvxc_r))
+    const bool computed = compute_dvxc(*xc_, *pw_rho_, q_cart, drho_r, dvxc_r);
+    const DFPT_Pool pool(*pw_rho_);
+    const bool failed = !computed || dvxc_r.size() != drho_r.size();
+    if (pool.any(failed))
     {
+        dvxc_r.clear();
         return ResponseResult::failure("Invalid DFPT XC kernel or response grid");
     }
     return ResponseResult::success();
@@ -66,21 +68,22 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::assemble_v_sc(
     const std::vector<std::complex<double>> &drho_in_g,
     std::vector<std::complex<double>> &v_sc_r) const
 {
-    if (moved_atom >= ucell_->nat)
+    const DFPT_Pool pool(*pw_rho_);
+    const bool unknown = moved_atom >= ucell_->nat;
+    if (pool.any(unknown))
     {
+        v_sc_r.clear();
         return ResponseResult::failure("Unknown atom in screening potential");
     }
     const bool with_core = moved_atom >= 0 && ucell_->atoms[ucell_->iat2it[moved_atom]].ncpp.nlcc;
-    std::vector<std::complex<double>> drhoc_g;
-    if (with_core)
-    {
-        drhoc_g = data_.get_drhoc_g(q_idx);
-    }
+    const std::vector<std::complex<double>> drhoc_g =
+        with_core ? data_.get_drhoc_g(q_idx) : std::vector<std::complex<double>>{};
     const std::vector<std::complex<double>> *core_g = with_core ? &drhoc_g : nullptr;
     std::vector<std::complex<double>> dvxc_r;
     const ResponseResult xc_status = xc_potential(q_cart, drho_in_g, core_g, dvxc_r);
     if (!xc_status.ok)
     {
+        v_sc_r.clear();
         return xc_status;
     }
     std::vector<std::complex<double>> dv_ha_g;

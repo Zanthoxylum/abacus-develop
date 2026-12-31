@@ -254,6 +254,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_non_gamma(int q_idx)
     response_rho.setuptransform();
     response_rho.collect_local_pw();
     pw_rho_ = &response_rho;
+    const ResponseResult xc_status = require_xc();
+    if (!xc_status.ok)
+    {
+        pw_rho_ = original_rho;
+        return xc_status;
+    }
     // Explicit lists keep their order, basis and supplied quadrature weights.
     ModulePW::PW_Basis_K mp_basis;
     ModulePW::PW_Basis_K *wfc_basis = original_basis;

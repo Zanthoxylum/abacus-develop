@@ -4,6 +4,7 @@
 #include "dfpt_kq_basis.h"
 #include "dfpt_pert.h"
 #include "dfpt_phon.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
 #include "dfpt_rho.h"
@@ -213,17 +214,81 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::require_xc() const
     {
         return ResponseResult::success();
     }
-    if (xc_ == nullptr)
+    const DFPT_Pool pool(*pw_rho_);
+    enum
+    {
+        no_kernel,
+        bad_kernel,
+        lda_ranks,
+        nlcc_ranks,
+        bad_potential,
+        checks
+    };
+    const int lda_type = 1;
+    const bool nlcc = has_nlcc();
+    int counts[checks] = {};
+    counts[no_kernel] = !xc_;
+    counts[bad_kernel] = xc_ && !valid_xc_kernel(*xc_, *pw_rho_);
+    counts[lda_ranks] = xc_ && xc_->func_type == lda_type;
+    counts[nlcc_ranks] = nlcc;
+    counts[bad_potential] = nlcc && static_cast<int>(vxc_r_.size()) != pw_rho_->nrxx;
+    pool.sum(counts, checks);
+    if (counts[no_kernel])
     {
         return ResponseResult::failure("Missing DFPT XC kernel");
     }
-    if (!valid_xc_kernel(*xc_, *pw_rho_))
+    const int ranks = pool.size();
+    const bool mixed = counts[lda_ranks] != 0 && counts[lda_ranks] != ranks;
+    if (counts[bad_kernel] || mixed)
     {
         return ResponseResult::failure("Invalid DFPT XC fields or ground-state grid");
     }
-    if (has_nlcc() && static_cast<int>(vxc_r_.size()) != pw_rho_->nrxx)
+    if (counts[nlcc_ranks] != 0 && counts[nlcc_ranks] != ranks)
+    {
+        return ResponseResult::failure("Inconsistent ground-state NLCC flags");
+    }
+    if (counts[bad_potential])
     {
         return ResponseResult::failure("Missing ground-state XC potential on the NLCC grid");
+    }
+    return ResponseResult::success();
+}
+
+DFPT_PW::ResponseResult DFPT_PW::Impl::check_xc_drho(
+    const std::vector<std::complex<double>> &drho_g, const std::vector<std::complex<double>> *drhoc_g) const
+{
+    const DFPT_Pool pool(*pw_rho_);
+    const int npw = pw_rho_->npw;
+    enum
+    {
+        bad_val,
+        bad_core,
+        core_ranks,
+        bad_grid,
+        checks
+    };
+    const bool with_core = drhoc_g != nullptr;
+    int counts[checks] = {};
+    counts[bad_val] = static_cast<int>(drho_g.size()) != npw || !finite_xc_field(drho_g);
+    if (with_core)
+    {
+        counts[bad_core] = static_cast<int>(drhoc_g->size()) != npw || !finite_xc_field(*drhoc_g);
+    }
+    counts[core_ranks] = with_core;
+    counts[bad_grid] = !xc_ || npw <= 0 || pw_rho_->gamma_only || !valid_xc_grid(*pw_rho_);
+    pool.sum(counts, checks);
+    if (counts[bad_val])
+    {
+        return ResponseResult::failure("Missing or invalid valence density response for XC");
+    }
+    const bool mixed = counts[core_ranks] != 0 && counts[core_ranks] != pool.size();
+    if (counts[bad_core] || mixed)
+    {
+        return ResponseResult::failure("Missing or inconsistent core density response for XC");
+    }
+    if (counts[bad_grid])
+    {
+        return ResponseResult::failure("Invalid DFPT XC kernel or response grid");
     }
     return ResponseResult::success();
 }
