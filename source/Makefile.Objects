@@ -502,6 +502,7 @@ OBJS_DFPT=dfpt_symm.o\
     dfpt_q0_pos.o\
     dfpt_rho.o\
     dfpt_rho_mix.o\
+    dfpt_mixing.o\
     dfpt_run_session.o\
     dfpt_pool.o\
     dfpt_stern.o\

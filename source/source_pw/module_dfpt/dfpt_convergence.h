@@ -2,10 +2,25 @@
 #define DFPT_CONVERGENCE_H
 
 #include <cmath>
+#include <complex>
 #include <limits>
+#include <vector>
 
 namespace ModuleDFPT
 {
+
+/// A local complex response shard may have no grid points.
+inline bool finite_field(const std::vector<std::complex<double>> &field)
+{
+    for (const std::complex<double> &amplitude : field)
+    {
+        if (!std::isfinite(amplitude.real()) || !std::isfinite(amplitude.imag()))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 /// Shared convergence metric for the DFPT response self-consistent cycle.
 ///

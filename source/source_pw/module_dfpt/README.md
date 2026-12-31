@@ -178,6 +178,16 @@ Only computed bands enter the insulating gap check over both k and k+q.
 A failed NSCF solve or invalid spectrum stops the calculation through
 the same response report used by the Gamma solver.
 
+## Response mixing
+
+The density iterate is local to the G vectors of the charge basis. Its
+finite-q real-space image uses the local FFT slab stride and the global
+z coordinate for the Bloch phase. The relative defect uses the two
+pool-wide squared norms before mixing. Broyden keeps field history on
+each shard, sums the real part of complex inner products within that
+basis pool and checks that every participant is on the same step.
+A new perturbation or a change of basis starts a fresh history.
+
 ## Error reporting and output generation
 
 `DFPT_PW::run_report()` returns the first failed solve and its diagnostic

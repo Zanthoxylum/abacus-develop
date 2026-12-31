@@ -21,7 +21,7 @@ set(data_sources
     ../dfpt_pw_data.cpp ../dfpt_pw_data_resp.cpp ../../../source_cell/qlist.cpp
     ../../../source_cell/reciprocal_grid.cpp ../../../source_psi/psi.cpp)
 set(pert_sources ../dfpt_pert.cpp ../dfpt_pert_vkb.cpp ../dfpt_pert_nl.cpp)
-set(rho_sources ../dfpt_rho.cpp ../dfpt_rho_mix.cpp
+set(rho_sources ../dfpt_rho.cpp ../dfpt_rho_mix.cpp ../dfpt_mixing.cpp
                 ../../../source_estate/module_charge/chg_tools.cpp)
 # Build the Ewald helpers here because hamilt_general follows the configured ABI.
 set(phon_sources
@@ -127,8 +127,9 @@ addtest(
 
 addtest(
   TARGET MODULE_DFPT_rho_serial
-  LIBS dfpt_ut_rho ${serial_basis} ${fft_libs}
-  SOURCES test_dfpt_convergence.cpp test_dfpt_rho.cpp test_dfpt_rho_mix.cpp)
+  LIBS dfpt_ut_rho ${serial_pool} ${serial_basis} ${fft_libs}
+  SOURCES test_dfpt_convergence.cpp test_dfpt_mixing.cpp test_dfpt_rho.cpp
+          test_dfpt_rho_mix.cpp)
 
 addtest(
   TARGET MODULE_DFPT_phon_serial
