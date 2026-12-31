@@ -23,11 +23,15 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <iostream>
 #include <vector>
+
+namespace
+{
 
 // per-file self-contained fixture (gtest style): owns its objects and
 // calls the dfpt_test free-function utilities
-class DFPTPhonSerialTest : public ::testing::Test
+class PhonEwaldTest : public ::testing::Test
 {
   protected:
     ModuleBase::Matrix3 latvec_;
@@ -67,7 +71,7 @@ class DFPTPhonSerialTest : public ::testing::Test
     }
 };
 
-TEST_F(DFPTPhonSerialTest, IonIonAcousticSumRuleGamma)
+TEST_F(PhonEwaldTest, IonIonAcousticSumRuleGamma)
 {
     // a two-atom cell with different charges/masses breaks every symmetry:
     // the Gamma acoustic sum rule is then a razor for the Ewald balance
@@ -107,7 +111,7 @@ TEST_F(DFPTPhonSerialTest, IonIonAcousticSumRuleGamma)
     }
 }
 
-TEST_F(DFPTPhonSerialTest, IonIonGammaAcousticZeroModes)
+TEST_F(PhonEwaldTest, IonIonGammaAcousticZeroModes)
 {
     // same two-atom cell: three acoustic eigenvalues vanish at Gamma
     dfpt_test::make_two_atom_cell(ucell_);
@@ -133,7 +137,33 @@ TEST_F(DFPTPhonSerialTest, IonIonGammaAcousticZeroModes)
     }
 }
 
-TEST_F(DFPTPhonSerialTest, IonIonGenericQVsDirectSum)
+TEST_F(PhonEwaldTest, RequiresUniqueZeroVector)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    const int ig_zero = pw_rho_.ig_gge0;
+    ASSERT_GE(ig_zero, 0);
+    ASSERT_LT(ig_zero, pw_rho_.npw);
+    ASSERT_GT(pw_rho_.npw, 1);
+    const int ig_other = ig_zero == 0 ? 1 : 0;
+    const int modes = 3 * ucell_.nat;
+    ModuleBase::ComplexMatrix dyn(modes, modes);
+
+    // Erase or duplicate the physical zero vector while leaving its cached index intact.
+    for (const int ig : {ig_zero, ig_other})
+    {
+        const int copy_g = ig == ig_zero ? ig_other : ig_zero;
+        EXPECT_EXIT(
+            {
+                std::streambuf *diagnostic = std::cerr.rdbuf();
+                std::cout.rdbuf(diagnostic);
+                pw_rho_.gcar[ig] = pw_rho_.gcar[copy_g];
+                phon_.ion_ion(q_d_, dyn);
+            },
+            ::testing::ExitedWithCode(1), "Ewald requires exactly one G=0");
+    }
+}
+
+TEST_F(PhonEwaldTest, IonIonGenericQVsDirectSum)
 {
     // two-atom cell at an incommensurate q: the Ewald result must agree
     // with a direct (unscreened) dipole-Hessian lattice sum, whose shell
@@ -145,6 +175,8 @@ TEST_F(DFPTPhonSerialTest, IonIonGenericQVsDirectSum)
     const double m[2] = {12.0, 4.0};
     const int nshell = 8; // lattice-vector cutoff in cells
 
+    // The local zero vector still owns the real-space sum when the cache is unset.
+    pw_rho_.ig_gge0 = -1;
     ModuleBase::ComplexMatrix dyn(6, 6, true);
     phon_.ion_ion(q_d_, dyn);
 
@@ -229,7 +261,7 @@ TEST_F(DFPTPhonSerialTest, IonIonGenericQVsDirectSum)
     }
 }
 
-TEST_F(DFPTPhonSerialTest, IonIonFccSiQHalfEwaldConsistency)
+TEST_F(PhonEwaldTest, IonIonFccSiQHalfEwaldConsistency)
 {
     // fcc Si cell (2 atoms, quarter-diagonal basis) at the TR-invariant
     // q=(0.5,0,0): internal-consistency checks of the Ewald pair machinery
@@ -294,7 +326,7 @@ TEST_F(DFPTPhonSerialTest, IonIonFccSiQHalfEwaldConsistency)
     EXPECT_NEAR(dyn(1, 0).real(), -0.0057142, 5.0e-6);
 }
 
-TEST_F(DFPTPhonSerialTest, IonIonAlphaIndependenceAndDeterminism)
+TEST_F(PhonEwaldTest, IonIonAlphaIndependenceAndDeterminism)
 {
     // alpha independence: pinning two different screening alphas (each
     // with its matching real-space radius) must give the same force
@@ -353,7 +385,7 @@ TEST_F(DFPTPhonSerialTest, IonIonAlphaIndependenceAndDeterminism)
     }
 }
 
-TEST_F(DFPTPhonSerialTest, EwaldAlphaSearchLowCutoffContinuesBelowDecade)
+TEST_F(PhonEwaldTest, EwaldAlphaSearchLowCutoffContinuesBelowDecade)
 {
     // the multiplicative shrinkage must continue below alpha = 0.1: for
     // charge 8 and ggecut*tpiba2 = 8 the 1e-9 tail bound is first met
@@ -362,3 +394,5 @@ TEST_F(DFPTPhonSerialTest, EwaldAlphaSearchLowCutoffContinuesBelowDecade)
     EXPECT_GT(alpha, 0.0);
     EXPECT_LT(alpha, 0.1);
 }
+
+} // namespace

@@ -428,6 +428,8 @@ TEST_F(DFPTRhoTest, NlccCutoffFollowsShiftedWavevector)
 {
     dfpt_test::make_nlcc_two_atom_cell(ucell_);
     SetupRho(k_d_, q_d_);
+    EXPECT_TRUE(rho_.on_grid(pw_rho_));
+    EXPECT_FALSE(rho_.on_grid(pw_wfc_));
     const int core_atom = 1;
     const int x_axis = 0;
     std::vector<std::complex<double>> full_core_g;

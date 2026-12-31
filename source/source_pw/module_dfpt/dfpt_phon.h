@@ -19,6 +19,7 @@ namespace ModuleDFPT
 {
 
 class DFPT_Pert;
+class DFPT_Pool;
 class DFPT_Rho;
 
 /**
@@ -64,9 +65,8 @@ class DFPT_Phon
 
     void init(UnitCell &ucell, ModulePW::PW_Basis *pw_rho, DFPT_Pert *pert);
 
-    /// providers for the nlcc direct terms: the first-order core response
-    /// (DFPT_Rho::compute_drhoc_g) and the ground-state XC potential on
-    /// the rho grid (for the diagonal term). NLCC requires the core density provider.
+    /// Cells with NLCC require a core response provider and the local
+    /// ground-state XC potential on the same charge grid.
     void set_rho(const DFPT_Rho *rho);
     void set_vxc_r(const std::vector<double> *vxc_r);
 
@@ -80,7 +80,8 @@ class DFPT_Phon
     /// ground-state wavefunctions and occupations. dvxc_modes_r[3*atom+dir]
     /// contains the XC potential of the total density response on the local
     /// grid, including valence-only columns for coreless atoms. The caller
-    /// owns the table. All 3N columns are required if any atom has NLCC.
+    /// owns the table. Only coreless cells may omit it. Even a rank with
+    /// no real-space points must provide all 3N columns of local length zero.
     /// A nonempty diagnostic stops assembly of the dynamical matrix.
     std::string accumulate_electron(
         int q_idx,
@@ -201,13 +202,13 @@ class DFPT_Phon
         int dir,
         int q_idx,
         DFPT_PW_Data &data,
-        const std::vector<std::vector<std::complex<double>>> &dvxc_modes_r);
+        const std::vector<std::vector<std::complex<double>>> &dvxc_modes_r,
+        const DFPT_Pool &pool);
 
     /// nlcc diagonal term (QE dynmatcc): q-independent same-atom block
     /// -Omega tpiba^2 sum_G G_i G_j rhoc~(|G|) exp(-i G tau_a)
-    /// conj(vxc^0(G)) added into the (3a+i, 3a+j) entries. Gated on the
-    /// ground-state XC potential provider (set_vxc_r).
-    void accum_nlcc_diag(int atom_idx, int q_idx);
+    /// conj(vxc^0(G)) added into the (3a+i, 3a+j) entries.
+    void accum_nlcc_diag(int atom_idx, const DFPT_Pool &pool);
 
     /// DFT+U contribution to the dynamical matrix (U0 reservation).
     void dftu_onsite(int q_idx, DFPT_PW_Data &data);

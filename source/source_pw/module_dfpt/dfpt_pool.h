@@ -5,6 +5,7 @@
 #include "source_base/parallel_cell.h"
 #endif
 #include <complex>
+#include <cstddef>
 #include <vector>
 
 namespace ModulePW
@@ -40,6 +41,7 @@ class DFPT_Pool
     /// A nonzero count requires a valid buffer. Counts are nonnegative.
     void sum(int *counts, int count) const;
     void sum(double *coeffs, int count) const;
+    void sum(std::complex<double> *coeffs, std::size_t count) const;
     void sum(std::vector<std::complex<double>> &overlaps) const;
 
   private:

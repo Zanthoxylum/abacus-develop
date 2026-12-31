@@ -8,7 +8,6 @@
 #include "dfpt_pw_data.h"
 #include "dfpt_rho.h"
 #include "dfpt_validation.h"
-#include "source_base/parallel_reduce.h"
 #include "source_estate/module_charge/chg_tools.h"
 
 #include <algorithm>
@@ -134,6 +133,7 @@ std::string DFPT_Phon::accumulate_electron(
         return "reason=InvalidInput invalid displacement index";
     }
     const int nat3 = 3 * nat;
+    const DFPT_Pool pool(*pw_rho_);
     bool nlcc_any = false;
     for (int it = 0; it < ucell_->ntype; ++it)
     {
@@ -145,16 +145,19 @@ std::string DFPT_Phon::accumulate_electron(
     }
     if (nlcc_any)
     {
-        // The adjoint term needs every column, including valence-only ones.
+        // Even an empty FFT slab needs a zero-length entry for every mode.
         const std::size_t nrxx = pw_rho_->nrxx;
+        const bool has_rho = rho_ && rho_->on_grid(*pw_rho_);
+        const bool has_vxc = vxc_r_ && vxc_r_->size() == nrxx;
         bool full_table = dvxc_modes_r.size() == static_cast<std::size_t>(nat3);
         for (const std::vector<std::complex<double>> &dvxc_r : dvxc_modes_r)
         {
             full_table = full_table && dvxc_r.size() == nrxx;
         }
-        if (rho_ == nullptr || !full_table)
+        const bool missing = !has_rho || !has_vxc || !full_table;
+        if (pool.any(missing))
         {
-            return "reason=InvalidInput incomplete NLCC density provider or response table";
+            return "reason=InvalidInput incomplete NLCC fields on the charge grid";
         }
     }
     if (accum_q_ != q_idx || dynmat_accum_.nr != nat3)
@@ -166,7 +169,6 @@ std::string DFPT_Phon::accumulate_electron(
 
     // The current working solution can belong to a different displacement.
     const DpsiDisp dpsi_disp = data.get_dpsi_disp(atom_idx, dir);
-    const DFPT_Pool pool(*pw_rho_);
     const int nk = psi.get_nk();
     const bool bad_k_list = dpsi_disp.size() != static_cast<size_t>(nk);
     const int bad_rank = pool.first_rank(bad_k_list);
@@ -204,14 +206,14 @@ std::string DFPT_Phon::accumulate_electron(
         }
     }
 
-    // ---- nlcc direct terms (QE dynmat_nlcc + dynmatcc) ----
     if (nlcc_any)
     {
-        accum_nlcc_kernel(atom_idx, dir, q_idx, data, dvxc_modes_r);
+        accum_nlcc_kernel(atom_idx, dir, q_idx, data, dvxc_modes_r, pool);
         // The diagonal block contains all six independent components.
-        if (dir == 0)
+        const bool core_atom = ucell_->atoms[ucell_->iat2it[atom_idx]].ncpp.nlcc;
+        if (dir == 0 && core_atom)
         {
-            accum_nlcc_diag(atom_idx, q_idx);
+            accum_nlcc_diag(atom_idx, pool);
         }
     }
     return {};
@@ -222,16 +224,17 @@ void DFPT_Phon::accum_nlcc_kernel(
     int dir,
     int q_idx,
     DFPT_PW_Data &data,
-    const std::vector<std::vector<std::complex<double>>> &dvxc_modes_r)
+    const std::vector<std::vector<std::complex<double>>> &dvxc_modes_r,
+    const DFPT_Pool &pool)
 {
     ModuleBase::TITLE("DFPT_Phon", "accum_nlcc_kernel");
     ModuleBase::timer::Scope timer("DFPT_Phon", "accum_nlcc_kernel");
     const int nrxx = pw_rho_->nrxx;
+    const int nat = ucell_->nat;
+    const int nmodes = 3 * nat;
     const int rowb = 3 * atom_idx + dir;
     const std::vector<std::complex<double>> &dvxc_r = dvxc_modes_r[rowb];
-    const int nat = ucell_->nat;
     const ModuleBase::Vector3<double> q_cart = data.get_qvec(q_idx) * ucell_->G;
-    // Sum local FFT slabs over the pool, normalizing by the global grid size.
     const double fac = ucell_->omega / static_cast<double>(pw_rho_->nxyz);
     const double mass_row = ucell_->atoms[ucell_->iat2it[atom_idx]].mass;
     // X_ab = (Omega/nxyz) sum_r conj(dvxc^a(r)) drhoc^b(r), where
@@ -240,48 +243,24 @@ void DFPT_Phon::accum_nlcc_kernel(
     // their valence response can still couple to the row's core in X_ba.
     std::vector<std::complex<double>> drhoc_g;
     std::vector<std::complex<double>> drhoc_r(nrxx);
-    // row's own core response in real space (for the conj(X_ba) piece;
-    // empty when the row atom carries no nlcc)
     std::vector<std::complex<double>> drhoc_a_r;
-    rho_->compute_drhoc_g(*ucell_, atom_idx, dir, q_cart, drhoc_g);
-    const bool row_has_core = static_cast<int>(drhoc_g.size()) == pw_rho_->npw;
+    const bool row_has_core = ucell_->atoms[ucell_->iat2it[atom_idx]].ncpp.nlcc;
     if (row_has_core)
     {
+        rho_->compute_drhoc_g(*ucell_, atom_idx, dir, q_cart, drhoc_g);
         drhoc_a_r.resize(nrxx);
         pw_rho_->recip2real(drhoc_g.data(), drhoc_a_r.data());
     }
+    std::vector<std::complex<double>> core_row(nmodes);
     for (int iat2 = 0; iat2 < nat; ++iat2)
     {
         const bool col_has_core = ucell_->atoms[ucell_->iat2it[iat2]].ncpp.nlcc;
+        const double mass_pair = mass_row * ucell_->atoms[ucell_->iat2it[iat2]].mass;
+        const double mass_norm = std::sqrt(mass_pair);
         for (int idir2 = 0; idir2 < 3; ++idir2)
         {
-            // X_ab: the row's dvaux against the column's core response.
-            // Conjugation convention: the ROW response carries the
-            // conjugate (sum(conj(row)*col), matching the wavefunction
-            // and Ewald terms; at Gamma with real amplitudes this is a
-            // no-op, at nonzero q it fixes the imaginary cross terms)
-            std::complex<double> x_ab(0.0, 0.0);
-            if (col_has_core)
-            {
-                rho_->compute_drhoc_g(*ucell_, iat2, idir2, q_cart, drhoc_g);
-                if (static_cast<int>(drhoc_g.size()) != pw_rho_->npw)
-                {
-                    continue;
-                }
-                pw_rho_->recip2real(drhoc_g.data(), drhoc_r.data());
-                for (int ir = 0; ir < nrxx; ++ir)
-                {
-                    x_ab += std::conj(dvxc_r[ir]) * drhoc_r[ir];
-                }
-#ifdef __MPI
-                Parallel_Reduce::reduce_pool(x_ab);
-#endif
-                x_ab *= fac;
-            }
-            // X_ba: the column's dvaux (per-q table) against the row's
-            // core response; same conjugation swap
-            std::complex<double> x_ba(0.0, 0.0);
             const int cola = 3 * iat2 + idir2;
+            std::complex<double> x_ba(0.0, 0.0);
             if (row_has_core)
             {
                 const std::vector<std::complex<double>> &dvxc_b = dvxc_modes_r[cola];
@@ -289,42 +268,41 @@ void DFPT_Phon::accum_nlcc_kernel(
                 {
                     x_ba += std::conj(dvxc_b[ir]) * drhoc_a_r[ir];
                 }
-#ifdef __MPI
-                Parallel_Reduce::reduce_pool(x_ba);
-#endif
                 x_ba *= fac;
             }
-            if (x_ab == std::complex<double>(0.0, 0.0) && x_ba == std::complex<double>(0.0, 0.0))
+            std::complex<double> x_ab(0.0, 0.0);
+            if (cola == rowb)
             {
-                continue;
+                x_ab = x_ba;
+            }
+            else if (col_has_core)
+            {
+                rho_->compute_drhoc_g(*ucell_, iat2, idir2, q_cart, drhoc_g);
+                pw_rho_->recip2real(drhoc_g.data(), drhoc_r.data());
+                for (int ir = 0; ir < nrxx; ++ir)
+                {
+                    x_ab += std::conj(dvxc_r[ir]) * drhoc_r[ir];
+                }
+                x_ab *= fac;
             }
             const std::complex<double> s_ab = 0.5 * (x_ab + std::conj(x_ba));
-            const double mass_norm = std::sqrt(mass_row * ucell_->atoms[ucell_->iat2it[iat2]].mass);
-            // single-ordering fill: the transposed element receives its
-            // own S_ba = conj(S_ab) from the column displacement's pass
-            dynmat_accum_(rowb, cola) += s_ab / mass_norm;
+            core_row[cola] = s_ab / mass_norm;
         }
+    }
+    pool.sum(core_row);
+    for (int col = 0; col < nmodes; ++col)
+    {
+        dynmat_accum_(rowb, col) += core_row[col];
     }
 }
 
-void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
+void DFPT_Phon::accum_nlcc_diag(int atom_idx, const DFPT_Pool &pool)
 {
     ModuleBase::TITLE("DFPT_Phon", "accum_nlcc_diag");
-    ModuleBase::timer::start("DFPT_Phon", "accum_nlcc_diag");
-    const int npw = pw_rho_ ? pw_rho_->npw : 0;
-    const int nrxx = pw_rho_ ? pw_rho_->nrxx : 0;
-    if (ucell_ == nullptr || pw_rho_ == nullptr || vxc_r_ == nullptr || static_cast<int>(vxc_r_->size()) != nrxx ||
-        npw == 0 || accum_q_ != q_idx)
-    {
-        ModuleBase::timer::end("DFPT_Phon", "accum_nlcc_diag");
-        return;
-    }
+    ModuleBase::timer::Scope timer("DFPT_Phon", "accum_nlcc_diag");
+    const int npw = pw_rho_->npw;
+    const int nrxx = pw_rho_->nrxx;
     const int it = ucell_->iat2it[atom_idx];
-    if (!ucell_->atoms[it].ncpp.nlcc)
-    {
-        ModuleBase::timer::end("DFPT_Phon", "accum_nlcc_diag");
-        return;
-    }
     // QE dynmatcc ground truth, evaluated as a real-space integral:
     //   D_ij += Int dr d2rho_c/(d tau_i d tau_j) (r) * v_xc^0(r)
     // with the second-order shifted-core amplitude
@@ -339,7 +317,9 @@ void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
     // one radial scratch reused across the six tensor-component G passes
     std::vector<double> scratch(mesh);
     std::vector<std::complex<double>> w_r(nrxx);
-    double d3[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+    constexpr int nsym = 6; // xx, xy, xz, yy, yz, zz
+    double core_fc[nsym] = {};
+    int component = 0;
     const double fac = ucell_->omega / static_cast<double>(pw_rho_->nxyz);
     for (int i = 0; i < 3; ++i)
     {
@@ -353,7 +333,7 @@ void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
                 // The two displacements carry opposite q, so this term uses
                 // the unshifted core sphere. G = 0 vanishes by the G_i G_j factor.
                 const double zero_g2 = 1.0e-12;
-                const bool excluded = rho_ != nullptr && rho_->outside_core(g2);
+                const bool excluded = rho_->outside_core(g2);
                 if (g2 < zero_g2 || excluded)
                 {
                     continue;
@@ -369,31 +349,32 @@ void DFPT_Phon::accum_nlcc_diag(int atom_idx, int q_idx)
                 w_g[ig] = -ucell_->tpiba * ucell_->tpiba * gv[i] * gv[j] * rhocg * gtau;
             }
             pw_rho_->recip2real(w_g.data(), w_r.data());
-            double s = 0.0;
             for (int ir = 0; ir < nrxx; ++ir)
             {
-                s += w_r[ir].real() * (*vxc_r_)[ir];
+                core_fc[component] += w_r[ir].real() * (*vxc_r_)[ir];
             }
-#ifdef __MPI
-            Parallel_Reduce::reduce_pool(s);
-#endif
-            d3[i][j] = fac * s;
-            if (j != i)
-            {
-                d3[j][i] = d3[i][j];
-            }
+            ++component;
         }
     }
+    pool.sum(core_fc, nsym);
     const double mass = ucell_->atoms[it].mass;
     const int base = 3 * atom_idx;
+    component = 0;
     for (int i = 0; i < 3; ++i)
     {
-        for (int j = 0; j < 3; ++j)
+        for (int j = i; j < 3; ++j)
         {
-            dynmat_accum_(base + i, base + j) += d3[i][j] / mass;
+            const double onsite = fac * core_fc[component] / mass;
+            ++component;
+            const int row = base + i;
+            const int col = base + j;
+            dynmat_accum_(row, col) += onsite;
+            if (i != j)
+            {
+                dynmat_accum_(col, row) += onsite;
+            }
         }
     }
-    ModuleBase::timer::end("DFPT_Phon", "accum_nlcc_diag");
 }
 
 void DFPT_Phon::accum_d2_same_atom(

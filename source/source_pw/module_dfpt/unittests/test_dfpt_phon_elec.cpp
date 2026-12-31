@@ -341,8 +341,6 @@ TEST_F(DFPTPhonElecTest, NlccDirectTermsFillSemantics)
     rho.init(config);
     phon_.set_rho(&rho);
     const std::vector<double> vxc_zero(nrxx, 0.0);
-    phon_.set_vxc_r(&vxc_zero);
-
     const int nmodes = 3 * ucell_.nat;
     std::vector<std::vector<std::complex<double>>> dvxc_modes_r(nmodes);
     for (int slot = 0; slot < nmodes; ++slot)
@@ -360,6 +358,9 @@ TEST_F(DFPTPhonElecTest, NlccDirectTermsFillSemantics)
     data_.set_dpsi_disp(core_atom, x_dir, {{zero_dpsi}});
     data_.set_dpsi_disp(core_atom, y_dir, {{zero_dpsi}});
 
+    row_error_ = phon_.accumulate_electron(first_q, core_atom, x_dir, psi, wg, data_, dvxc_modes_r);
+    EXPECT_THAT(row_error_, testing::HasSubstr("incomplete NLCC"));
+    phon_.set_vxc_r(&vxc_zero);
     row_error_ = phon_.accumulate_electron(first_q, ucell_.nat, x_dir, psi, wg, data_, dvxc_modes_r);
     EXPECT_THAT(row_error_, testing::HasSubstr("invalid displacement index"));
     std::vector<std::vector<std::complex<double>>> incomplete = dvxc_modes_r;
@@ -391,10 +392,9 @@ TEST_F(DFPTPhonElecTest, NlccDirectTermsFillSemantics)
 
     row_error_ = phon_.accumulate_electron(first_q, core_atom, y_dir, psi, wg, data_, dvxc_modes_r);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
-    const std::complex<double> e34 = m(3, 4);
-    const std::complex<double> e43 = m(4, 3);
-    EXPECT_NEAR(e43.real(), e34.real(), 1.0e-12);
-    EXPECT_NEAR(e43.imag(), -e34.imag(), 1.0e-12);
+    const std::complex<double> asymmetry = m(4, 3) - std::conj(m(3, 4));
+    EXPECT_NEAR(asymmetry.real(), 0.0, 1.0e-12);
+    EXPECT_NEAR(asymmetry.imag(), 0.0, 1.0e-12);
 }
 
 TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)

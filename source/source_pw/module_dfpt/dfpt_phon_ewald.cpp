@@ -19,8 +19,8 @@
 
 #include "dfpt_phon.h"
 
+#include "dfpt_pool.h"
 #include "source_base/constants.h"
-#include "source_base/parallel_reduce.h"
 #include "source_base/tool_quit.h"
 #include "source_base/truncated_func.h"
 #include "source_basis/module_pw/pw_basis.h"
@@ -134,12 +134,17 @@ void DFPT_Phon::ion_ion(const ModuleBase::Vector3<double> &q_frac, ModuleBase::C
     // neighbor atoms, written only on the row atom's diagonal block
     const double w2_floor = 1.0e-12; ///< empirical parameter: |G+q|^2 zero-shell guard (1/lat0^2)
     const double g2_floor = 1.0e-12; ///< empirical parameter: |G|^2 zero-shell guard (1/lat0^2)
+    int g0_count = 0;
     for (int ig = 0; ig < pw_rho_->npw; ++ig)
     {
         const ModuleBase::Vector3<double> &gcart = pw_rho_->gcar[ig];
         const ModuleBase::Vector3<double> w = gcart + q_cart;
         const double w2 = w * w;
         const double g2 = gcart * gcart;
+        if (g2 == 0.0)
+        {
+            ++g0_count;
+        }
         double facq = 0.0;
         if (w2 > w2_floor)
         {
@@ -209,8 +214,16 @@ void DFPT_Phon::ion_ion(const ModuleBase::Vector3<double> &q_frac, ModuleBase::C
     // The neighbor shells come from the shared H_Ewald_pw::rgen generator
     // (same routine as the ground-state energy/force/stress Ewald sums):
     // rgen returns r = R - dtau in lat0 units, sorted by increasing length.
-    const bool has_g0 = (pw_rho_->ig_gge0 >= 0);
-    if (has_g0)
+    // Count the physical zero vector on the charge grid, including empty shards in the reduction.
+    const DFPT_Pool pool(*pw_rho_);
+    const bool owns_g0 = g0_count == 1;
+    const int one_count = 1;
+    pool.sum(&g0_count, one_count);
+    if (g0_count != 1)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_Phon", "Ewald requires exactly one G=0 vector per charge FFT grid.");
+    }
+    if (owns_g0)
     {
         const int mxr = H_Ewald_pw::estimate_mxr(rmax_lat0, ucell_->G);
         std::vector<ModuleBase::Vector3<double>> r(mxr);
@@ -277,21 +290,10 @@ void DFPT_Phon::ion_ion(const ModuleBase::Vector3<double> &q_frac, ModuleBase::C
         }
     }
 
-    // ---------------- pool reduction ----------------
-    // The G-space loops run over the local charge-grid G list and the
-    // real-space sum runs only on the rank owning G = 0, so each matrix
-    // is rank-local until reduced. The DFPT esolver currently runs
-    // single-rank (Autotest.sh convention), but the reduction keeps the
-    // ionic term correct under any future multi-rank run and matches the
-    // reduce_pool pattern of the electronic accumulation. The guard is
-    // compile-time: the serial test targets compile this file without
-    // __MPI, and the base-library reduce_pool wrapper is built with MPI,
-    // so an unguarded call would hit MPI_Allreduce outside MPI_Init.
-#ifdef __MPI
-    Parallel_Reduce::reduce_pool(dy1.c, dy1.size);
-    Parallel_Reduce::reduce_pool(dy2.c, dy2.size);
-    Parallel_Reduce::reduce_pool(dy3.c, dy3.size);
-#endif
+    // Each local Ewald term contributes once. The incoming matrix is already replicated.
+    pool.sum(dy1.c, dy1.size);
+    pool.sum(dy2.c, dy2.size);
+    pool.sum(dy3.c, dy3.size);
 
     // ---------------- assemble ----------------
     // QE d2ionq: dyn = -(dy1 - dy2 + real-space)

@@ -79,6 +79,8 @@ class DFPT_Rho
     void init(const Config &cfg);
     /// On a complete response grid, retain the ground-state core cutoff in units of (2 pi / lat0)^2.
     void init(const Config &cfg, double core_ggecut);
+    /// Core derivatives must use the same local G ordering as the charge FFT.
+    bool on_grid(const ModulePW::PW_Basis &rho_grid) const { return pw_rho_ == &rho_grid; }
     bool outside_core(double g2) const { return g2 > core_ggecut_; }
 
     void compute_drho(

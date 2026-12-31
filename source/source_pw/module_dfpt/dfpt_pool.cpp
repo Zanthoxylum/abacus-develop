@@ -120,17 +120,24 @@ void DFPT_Pool::sum(std::complex<double> &overlap) const
 
 void DFPT_Pool::sum(std::vector<std::complex<double>> &overlaps) const
 {
+    std::complex<double> *coeffs = overlaps.data();
+    const std::size_t count = overlaps.size();
+    sum(coeffs, count);
+}
+
+void DFPT_Pool::sum(std::complex<double> *coeffs, std::size_t count) const
+{
     // C++11 guarantees interleaved real and imaginary parts. Bound the
     // number of complex entries before converting to the domain's int count.
     const std::size_t block_limit = std::numeric_limits<int>::max() / complex_parts;
     std::size_t offset = 0;
-    while (offset < overlaps.size())
+    while (offset < count)
     {
-        const std::size_t remaining = overlaps.size() - offset;
+        const std::size_t remaining = count - offset;
         const std::size_t block = std::min(remaining, block_limit);
-        const int count = static_cast<int>(block) * complex_parts;
-        double *parts = reinterpret_cast<double *>(&overlaps[offset]);
-        sum(parts, count);
+        const int nreal = static_cast<int>(block) * complex_parts;
+        double *parts = reinterpret_cast<double *>(&coeffs[offset]);
+        sum(parts, nreal);
         offset += block;
     }
 }
