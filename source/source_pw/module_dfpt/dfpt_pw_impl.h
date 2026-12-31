@@ -11,7 +11,6 @@
 #include "dfpt_q0.h"
 #include "dfpt_response_mesh.h"
 #include "dfpt_rho.h"
-#include "dfpt_stern.h"
 #include "dfpt_symm.h"
 #include "source_base/matrix.h"
 #include "source_base/module_mixing/broyden_mixing.h"
@@ -234,7 +233,6 @@ class DFPT_PW::Impl
 
     DFPT_PW_Data data_;
     DFPT_Pert pert_;
-    DFPT_Stern stern_;
     DFPT_Rho rho_;
     DFPT_Phon phon_;
     DFPT_Q0 q0_;

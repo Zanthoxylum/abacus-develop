@@ -1,12 +1,8 @@
-// Nonlocal first- and second-order potentials of DFPT_Pert (normal-
-// conserving separable case), split out of dfpt_pert.cpp: dVnl_dtau
-// and apply_d2vnl with the shared projector table, D contraction and
-// projector-sum helpers. All formulas are moved verbatim from the
-// original bodies; the always-true include_middle knob of
-// apply_d2vnl is dropped (its q-independence is established QE ground
-// truth, see the comment inside apply_d2vnl).
+// Nonlocal displacement derivatives for separable norm-conserving
+// projectors. At each band all momentum moments share one PW reduction.
 
 #include "dfpt_pert.h"
+#include "dfpt_pool.h"
 
 #include "source_base/constants.h"
 #include "source_base/tool_quit.h"
@@ -14,6 +10,7 @@
 
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <vector>
 
 #include "source_base/timer.h"
@@ -61,111 +58,68 @@ std::vector<ModuleBase::Vector3<double>> nl_gk_list(const ModulePW::PW_Basis_K &
     return gk;
 }
 
-/// becp_nu(k) = sum_G' conj(vkb_in[nu][G']) psi(G') for one band
-void nl_becp(
-    int npwk,
-    const std::vector<std::vector<std::complex<double>>> &vkb_in,
-    const std::complex<double> *psi_in,
-    std::vector<std::complex<double>> &becp)
+// Moment index within each channel. The first derivative needs only the
+// first pair, with the phase factor i included in the weighted term.
+const size_t plain = 0;
+const size_t weight_a = 1;
+const size_t weight_b = 2;
+const size_t weight_ab = 3;
+const size_t first_terms = 2;
+const size_t second_terms = 4;
+
+void check_nl_batch(
+    const DFPT_Pool &pool,
+    int nh,
+    const ModulePW::PW_Basis_K &wfc,
+    const psi::Psi<std::complex<double>> &psi,
+    int ik)
 {
-    const int nh = static_cast<int>(vkb_in.size());
-    becp.assign(nh, std::complex<double>(0.0, 0.0));
-    for (int nu = 0; nu < nh; ++nu)
+    const int nbands = psi.get_nbands();
+    const int pool_bands = pool.max(nbands);
+    const int pool_nh = pool.max(nh);
+    const bool same_shape = nbands == pool_bands && nh == pool_nh;
+    const size_t max_nh = std::numeric_limits<size_t>::max() / second_terms;
+    const bool nh_ok = nh >= 0 && static_cast<size_t>(nh) <= max_nh;
+    const bool counts_ok = same_shape && nh_ok && nbands >= 0;
+    const bool has_k = ik >= 0 && ik < wfc.nks && ik < psi.get_nk();
+    const int npw = has_k && wfc.npwk ? wfc.npwk[ik] : -1;
+    const bool width_ok = npw >= 0 && npw <= wfc.npwk_max && npw <= psi.get_nbasis();
+    const bool empty_shard = npw == 0 || nbands == 0;
+    const bool has_psi = empty_shard || psi.get_pointer();
+    const bool psi_ok = width_ok && has_psi && psi.get_k_first();
+    const bool invalid = !counts_ok || !psi_ok;
+    if (pool.any(invalid))
     {
-        for (int ig = 0; ig < npwk; ++ig)
-        {
-            becp[nu] += std::conj(vkb_in[nu][ig]) * psi_in[ig];
-        }
+        ModuleBase::WARNING_QUIT("DFPT_Pert", "Inconsistent nonlocal projector dimensions within a PW pool.");
     }
 }
 
-/// becp of the momentum-weighted band i (k+G')_dir |psi> (term B carrier)
-void nl_becp_dpsi(
-    int npwk,
-    int dir,
-    double tpiba,
-    const std::vector<ModuleBase::Vector3<double>> &gk_in,
-    const std::vector<std::vector<std::complex<double>>> &vkb_in,
-    const std::complex<double> *psi_in,
-    std::vector<std::complex<double>> &becp_dpsi)
-{
-    const int nh = static_cast<int>(vkb_in.size());
-    becp_dpsi.assign(nh, std::complex<double>(0.0, 0.0));
-    for (int nu = 0; nu < nh; ++nu)
-    {
-        for (int ig = 0; ig < npwk; ++ig)
-        {
-            const std::complex<double> dpsi_ig = std::complex<double>(0.0, 1.0) * (tpiba * gk_in[ig][dir]) * psi_in[ig];
-            becp_dpsi[nu] += std::conj(vkb_in[nu][ig]) * dpsi_ig;
-        }
-    }
-}
-
-/// dcbecp = D * becp with D_{mu,nu} = dion(ib_mu, ib_nu) delta_{m_mu, m_nu}
-void nl_d_contract(
+/// Apply D to each replicated moment with the same magnetic-channel selection.
+std::vector<std::complex<double>> nl_d_contract(
     const pseudo &ncpp,
     const std::vector<int> &mu_ib,
     const std::vector<int> &mu_m,
-    const std::vector<std::complex<double>> &becp,
-    std::vector<std::complex<double>> &dcbecp)
+    size_t n_terms,
+    const std::vector<std::complex<double>> &becp)
 {
-    const int nh = static_cast<int>(becp.size());
-    dcbecp.assign(nh, std::complex<double>(0.0, 0.0));
-    for (int mu = 0; mu < nh; ++mu)
+    const size_t n_coeffs = becp.size();
+    std::vector<std::complex<double>> dbecp(n_coeffs);
+    for (int mu = 0; mu < ncpp.nh; ++mu)
     {
-        for (int nu = 0; nu < nh; ++nu)
-        {
-            if (mu_m[mu] != mu_m[nu])
-            {
-                continue;
-            }
-            dcbecp[mu] += ncpp.dion(mu_ib[mu], mu_ib[nu]) * becp[nu];
-        }
-    }
-}
-
-/// D contraction of the four becp variants with the same-m selection rule
-/// shared with dVnl_dtau; dx rows are 0 = d0 (plain), 1 = da_ (k+G')_da,
-/// 2 = db_ (k+G')_db, 3 = dab (k+G')_da (k+G')_db
-void nl_d_contract_x(
-    const pseudo &ncpp,
-    const std::vector<int> &mu_ib,
-    const std::vector<int> &mu_m,
-    const std::vector<std::vector<std::complex<double>>> &becp_x,
-    std::vector<std::vector<std::complex<double>>> &dx)
-{
-    const int nh = static_cast<int>(becp_x[0].size());
-    dx.assign(4, std::vector<std::complex<double>>(nh, std::complex<double>(0.0, 0.0)));
-    for (int mu = 0; mu < nh; ++mu)
-    {
-        for (int nu = 0; nu < nh; ++nu)
+        for (int nu = 0; nu < ncpp.nh; ++nu)
         {
             if (mu_m[mu] != mu_m[nu])
             {
                 continue;
             }
             const double dij = ncpp.dion(mu_ib[mu], mu_ib[nu]);
-            for (int iw = 0; iw < 4; ++iw)
+            for (size_t iw = 0; iw < n_terms; ++iw)
             {
-                dx[iw][mu] += dij * becp_x[iw][nu];
+                dbecp[mu * n_terms + iw] += dij * becp[nu * n_terms + iw];
             }
         }
     }
-}
-
-/// (Vnl |carrier>)_igl = sum_mu vkb_out[mu][igl] coeff[mu] on the k+q basis
-std::complex<double> nl_sum_projectors(
-    const std::vector<std::vector<std::complex<double>>> &vkb_out,
-    const std::vector<std::complex<double>> &coeff,
-    int nh,
-    int igl)
-{
-    std::complex<double> vnlpsi(0.0, 0.0);
-    for (int mu = 0; mu < nh; ++mu)
-    {
-        vnlpsi += vkb_out[mu][igl] * coeff[mu];
-    }
-    return vnlpsi;
+    return dbecp;
 }
 
 } // namespace
@@ -180,7 +134,17 @@ void DFPT_Pert::dVnl_dtau(
 {
     ModuleBase::TITLE("DFPT_Pert", "dVnl_dtau");
     ModuleBase::timer::Scope timer("DFPT_Pert", "dVnl_dtau");
-    if (pw_rho_ == nullptr || !has_psi_k(k_idx, psi))
+    if (pw_wfc_ == nullptr)
+    {
+        dv_psi.clear();
+        return;
+    }
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool have_k = k_idx >= 0 && k_idx < pw_wfc_->nks && k_idx < psi.get_nk();
+    const bool grids_ok = pw_rho_ && pw_wfc_->kvec_c && pw_wfc_->npwk;
+    const int npw_k = have_k && grids_ok ? pw_wfc_->npwk[k_idx] : -1;
+    const bool bad_k = npw_k < 0 || npw_k > pw_wfc_->npwk_max;
+    if (pool.any(bad_k))
     {
         dv_psi.clear();
         return;
@@ -203,22 +167,26 @@ void DFPT_Pert::dVnl_on_kq(
     int it = 0;
     int ia = 0;
     atom_index(atom_idx, it, ia);
-    if (ia < 0 || dir < 0 || dir >= 3)
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool bad_mode = ia < 0 || dir < 0 || dir >= 3;
+    if (pool.any(bad_mode))
     {
         dv_psi.clear();
         return;
     }
     const pseudo &ncpp = ucell_->atoms[it].ncpp;
-    if (ncpp.tvanp || ncpp.has_so)
+    const bool unsupported = ncpp.tvanp || ncpp.has_so;
+    if (pool.any(unsupported))
     {
         // the separable NC path documented in C1; ultrasoft and spin-orbit
         // projectors are deferred (their D and augmentation have |k+q| shifts
         // that need the USPP machinery).
         ModuleBase::WARNING_QUIT(
-            "DFPT_Pert::dVnl_dtau", "DFPT nonlocal first-order potential is implemented "
-                                    "for normal-conserving separable pseudopotentials only.");
+            "DFPT_Pert::dVnl_on_kq", "DFPT nonlocal first-order potential is implemented "
+                                     "for normal-conserving separable pseudopotentials only.");
     }
     const int nh = ncpp.nh;
+    check_nl_batch(pool, nh, *pw_wfc_, psi, k_idx);
 
     // projector -> (radial beta index, m channel) table, matching build_vkb.
     std::vector<int> mu_ib;
@@ -244,31 +212,39 @@ void DFPT_Pert::dVnl_on_kq(
     const int nbands = psi.get_nbands();
     dv_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq, std::complex<double>(0.0, 0.0)));
 
+    const size_t n_coeffs = first_terms * nh;
     for (int iband = 0; iband < nbands; ++iband)
     {
-        // becp_nu(k) = sum_G' conj(vkb_in[nu][G']) psi(G')
-        std::vector<std::complex<double>> becp;
-        nl_becp(npwk, vkb_in, &psi(k_idx, iband, 0), becp);
-        // dcbecp = D * becp with D_{mu,nu} = dion(ib_mu, ib_nu) delta_{m_mu, m_nu}
-        std::vector<std::complex<double>> dcbecp;
-        nl_d_contract(ncpp, mu_ib, mu_m, becp, dcbecp);
-        // term A: i (k+q+G'')_dir * (Vnl |psi>) on the k+q basis
-        std::vector<std::complex<double>> term_a(npwk_kq, std::complex<double>(0.0, 0.0));
-        for (int igl = 0; igl < npwk_kq; ++igl)
+        const int first_g = 0;
+        const std::complex<double> *psi_g = npwk > 0 ? &psi(k_idx, iband, first_g) : nullptr;
+        std::vector<std::complex<double>> becp(n_coeffs);
+        for (int nu = 0; nu < nh; ++nu)
         {
-            term_a[igl] = std::complex<double>(0.0, 1.0) * (ucell_->tpiba * gk_out[igl][dir]) *
-                          nl_sum_projectors(vkb_out, dcbecp, nh, igl);
+            const size_t offset = nu * first_terms;
+            for (int ig = 0; ig < npwk; ++ig)
+            {
+                const std::complex<double> bra_beta = std::conj(vkb_in[nu][ig]);
+                const double k_in = ucell_->tpiba * gk_in[ig][dir];
+                const std::complex<double> dpsi_g = ModuleBase::IMAG_UNIT * k_in * psi_g[ig];
+                becp[offset + plain] += bra_beta * psi_g[ig];
+                becp[offset + weight_a] += bra_beta * dpsi_g;
+            }
         }
-        // term B: Vnl [i (k+G')_dir |psi>]
-        std::vector<std::complex<double>> becp_dpsi;
-        nl_becp_dpsi(npwk, dir, ucell_->tpiba, gk_in, vkb_in, &psi(k_idx, iband, 0), becp_dpsi);
-        std::vector<std::complex<double>> dcbecp_dpsi;
-        nl_d_contract(ncpp, mu_ib, mu_m, becp_dpsi, dcbecp_dpsi);
+        pool.sum(becp);
+        const std::vector<std::complex<double>> dbecp = nl_d_contract(ncpp, mu_ib, mu_m, first_terms, becp);
         for (int igl = 0; igl < npwk_kq; ++igl)
         {
-            // GS exp(-2pi gk.tau) projector convention: dVnl/dtau_dir
-            // |psi> = -i (k+q+G'')_dir (Vnl|psi>) + Vnl[i (k+G')_dir |psi>]
-            dv_psi[iband][igl] = nl_sum_projectors(vkb_out, dcbecp_dpsi, nh, igl) - term_a[igl];
+            // The two projector phases give i (k_in - k_out) in inverse bohr.
+            std::complex<double> vnl_psi;
+            std::complex<double> vnl_dpsi;
+            for (int mu = 0; mu < nh; ++mu)
+            {
+                const size_t offset = mu * first_terms;
+                vnl_psi += vkb_out[mu][igl] * dbecp[offset + plain];
+                vnl_dpsi += vkb_out[mu][igl] * dbecp[offset + weight_a];
+            }
+            const double k_out = ucell_->tpiba * gk_out[igl][dir];
+            dv_psi[iband][igl] = vnl_dpsi - ModuleBase::IMAG_UNIT * k_out * vnl_psi;
         }
     }
 }
@@ -287,19 +263,24 @@ void DFPT_Pert::apply_d2vnl(
     int it = 0;
     int ia = 0;
     atom_index(atom_idx, it, ia);
-    if (ia < 0)
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool missing_atom = ia < 0;
+    if (pool.any(missing_atom))
     {
+        d2v_psi.clear();
         ModuleBase::timer::end("DFPT_Pert", "apply_d2vnl");
         return;
     }
     const pseudo &ncpp = ucell_->atoms[it].ncpp;
-    if (ncpp.tvanp || ncpp.has_so)
+    const bool unsupported = ncpp.tvanp || ncpp.has_so;
+    if (pool.any(unsupported))
     {
         ModuleBase::WARNING_QUIT(
             "DFPT_Pert::apply_d2vnl", "DFPT second-order nonlocal potential is implemented "
                                       "for normal-conserving separable pseudopotentials only.");
     }
     const int nh = ncpp.nh;
+    check_nl_batch(pool, nh, *pw_wfc_, psi, k_idx);
     const int nbands = psi.get_nbands();
 
     // projector -> (radial index, m channel) table, matching build_vkb
@@ -324,28 +305,28 @@ void DFPT_Pert::apply_d2vnl(
     build_vkb(it, ia, gk_out, vkb_out);
 
     d2v_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq, std::complex<double>(0.0, 0.0)));
+    const size_t n_coeffs = second_terms * nh;
     for (int iband = 0; iband < nbands; ++iband)
     {
-        // becp and its (k+G')-weighted variants: becp_x = sum x(G') |beta><psi|
-        // rows 0 = plain, 1 = (k+G')_da, 2 = (k+G')_db, 3 = (k+G')_da (k+G')_db
-        std::vector<std::vector<std::complex<double>>> becp_x(
-            4, std::vector<std::complex<double>>(nh, std::complex<double>(0.0, 0.0)));
+        const int first_g = 0;
+        const std::complex<double> *psi_g = npwk > 0 ? &psi(k_idx, iband, first_g) : nullptr;
+        std::vector<std::complex<double>> becp(n_coeffs);
         for (int nu = 0; nu < nh; ++nu)
         {
+            const size_t offset = nu * second_terms;
             for (int ig = 0; ig < npwk; ++ig)
             {
-                const std::complex<double> vc = std::conj(vkb_in[nu][ig]) * psi(k_idx, iband, ig);
+                const std::complex<double> beta_psi = std::conj(vkb_in[nu][ig]) * psi_g[ig];
                 const double kp_da = ucell_->tpiba * gk_in[ig][da];
                 const double kp_db = ucell_->tpiba * gk_in[ig][db];
-                becp_x[0][nu] += vc;
-                becp_x[1][nu] += kp_da * vc;
-                becp_x[2][nu] += kp_db * vc;
-                becp_x[3][nu] += kp_da * kp_db * vc;
+                becp[offset + plain] += beta_psi;
+                becp[offset + weight_a] += kp_da * beta_psi;
+                becp[offset + weight_b] += kp_db * beta_psi;
+                becp[offset + weight_ab] += kp_da * kp_db * beta_psi;
             }
         }
-        // D contraction with the same-m selection rule as dVnl_dtau
-        std::vector<std::vector<std::complex<double>>> dx;
-        nl_d_contract_x(ncpp, mu_ib, mu_m, becp_x, dx);
+        pool.sum(becp);
+        const std::vector<std::complex<double>> dbecp = nl_d_contract(ncpp, mu_ib, mu_m, second_terms, becp);
         // chi(G'') = sum_mu vkb_out,mu [ -kq_da kq_db d0 - dab
         //                              + kq_da db_ + kq_db da_ ]_mu
         // QE ground truth (dynmat_us.f90 + phq_init.f90): the KB second-order
@@ -361,8 +342,13 @@ void DFPT_Pert::apply_d2vnl(
             std::complex<double> chi(0.0, 0.0);
             for (int mu = 0; mu < nh; ++mu)
             {
-                chi += vkb_out[mu][igl] * (-kq_da * kq_db * dx[0][mu] - dx[3][mu]);
-                chi += vkb_out[mu][igl] * (kq_da * dx[2][mu] + kq_db * dx[1][mu]);
+                const size_t offset = mu * second_terms;
+                const std::complex<double> same_side =
+                    -kq_da * kq_db * dbecp[offset + plain] - dbecp[offset + weight_ab];
+                const std::complex<double> opposite_sides =
+                    kq_da * dbecp[offset + weight_b] + kq_db * dbecp[offset + weight_a];
+                chi += vkb_out[mu][igl] * same_side;
+                chi += vkb_out[mu][igl] * opposite_sides;
             }
             d2v_psi[iband][igl] = chi;
         }

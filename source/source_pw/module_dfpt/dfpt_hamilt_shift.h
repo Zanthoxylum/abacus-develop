@@ -63,8 +63,8 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
 
     void apply(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const override;
 
-    /// debug: <x|T + Vnl|x> without the veff convolution (design-phase
-    /// validation diagnostics)
+    /// Local contribution to <x|T + Vnl|x>, excluding the local potential.
+    /// Sum once over the wavefunction pool to obtain the energy in Ry.
     double debug_t_vnl(const std::vector<std::complex<double>> &x) const;
 
     /// Local contribution to <x|V|x> in the ground-state k basis.

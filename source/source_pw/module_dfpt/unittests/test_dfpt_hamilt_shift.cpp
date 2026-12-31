@@ -1,10 +1,10 @@
 #include "source_base/constants.h"
 #include "source_base/parallel_cell.h"
-#include "source_base/parallel_global.h"
 #include "source_basis/module_pw/pw_basis_big.h"
 #include "source_basis/module_pw/pw_basis_k_big.h"
 #include "source_cell/unitcell.h"
 #include "source_pw/module_dfpt/dfpt_hamilt_shift.h"
+#include "source_pw/module_dfpt/dfpt_stern.h"
 
 #include <gtest/gtest.h>
 
@@ -67,8 +67,7 @@ void check_sphere(
         EXPECT_EQ(g.y, gy);
         EXPECT_EQ(g.z, gz);
     }
-    int *counts = owners.data();
-    pool.sum(counts, grid.nxyz);
+    pool.sum(owners.data(), grid.nxyz);
     for (int i = 0; i < grid.nxyz; ++i)
     {
         const int xy = i / grid.nz;
@@ -144,9 +143,7 @@ void check_pw_fft(
     const std::complex<double> harmonic(0.25, 0.5);
     const std::vector<std::complex<double>> charge = coefficients(density_g, constant, harmonic);
     const std::vector<std::complex<double>> wave = coefficients(wave_g, constant, harmonic);
-    const std::vector<std::complex<double>>::const_iterator first = wave.begin();
-    const std::vector<std::complex<double>>::const_iterator last = wave.end();
-    const int local_modes = static_cast<int>(std::count(first, last, harmonic));
+    const int local_modes = static_cast<int>(std::count(wave.begin(), wave.end(), harmonic));
     const int mode_owners = pool.sum(local_modes);
     EXPECT_EQ(mode_owners, one_owner);
 
@@ -159,23 +156,17 @@ void check_pw_fft(
     std::vector<std::complex<double>> charge_out(rho.npw);
     const size_t npw = wave.size();
     std::vector<std::complex<double>> wave_out(npw);
-    const std::complex<double> *rho_g = charge.data();
-    const std::complex<double> *psi_g = wave.data();
-    std::complex<double> *real_grid = field_r.data();
-    std::complex<double> *exact_grid = reference.data();
-    std::complex<double> *rho_back = charge_out.data();
-    std::complex<double> *psi_back = wave_out.data();
-    rho.recip2real(rho_g, real_grid);
+    rho.recip2real(charge.data(), field_r.data());
     check_field(field_r, reference);
-    rho.real2recip(real_grid, rho_back);
+    rho.real2recip(field_r.data(), charge_out.data());
     check_field(charge_out, charge);
-    wfc.recip2real(psi_g, real_grid, ik);
+    wfc.recip2real(wave.data(), field_r.data(), ik);
     check_field(field_r, reference);
-    wfc.real2recip(real_grid, psi_back, ik);
+    wfc.real2recip(field_r.data(), wave_out.data(), ik);
     check_field(wave_out, wave);
-    rho.real2recip(exact_grid, rho_back);
+    rho.real2recip(reference.data(), charge_out.data());
     check_field(charge_out, charge);
-    wfc.real2recip(exact_grid, psi_back, ik);
+    wfc.real2recip(reference.data(), wave_out.data(), ik);
     check_field(wave_out, wave);
 
     const std::complex<double> cross = std::conj(harmonic) * v_mode * constant;
@@ -187,7 +178,7 @@ void check_pw_fft(
     if (constant == std::complex<double>())
     {
         // The harmonic must reach the owner of G=0 even on an all-zero local input.
-        op.apply(psi_g, psi_back);
+        op.apply(wave.data(), wave_out.data());
         const std::complex<double> v_minus = std::conj(v_mode);
         for (size_t ig = 0; ig < npw; ++ig)
         {
@@ -221,9 +212,7 @@ std::vector<std::complex<double>> shifted_psi(
     const ModuleDFPT::DFPT_HamiltShift &op, const std::vector<std::complex<double>> &psi_g)
 {
     std::vector<std::complex<double>> hpsi_g(psi_g.size());
-    const std::complex<double> *psi_ptr = psi_g.data();
-    std::complex<double> *hpsi_ptr = hpsi_g.data();
-    op.apply(psi_ptr, hpsi_ptr);
+    op.apply(psi_g.data(), hpsi_g.data());
     return hpsi_g;
 }
 
@@ -257,6 +246,42 @@ bool failed_in_pool(const ModuleBase::CommunicationDomain &pool)
     return pool.max(failed) != 0;
 }
 
+// In this Gamma sphere, the five |G|^2 shells contain 1, 6, 12, 8 and 6 modes.
+// With zero potential and a -1 Ry shift the eigenvalues are 1, 2, 3, 4 and 5 Ry.
+void check_cg_step(const UnitCell &cell, ModulePW::PW_Basis &rho, ModulePW::PW_Basis_K &wfc)
+{
+    using ModuleDFPT::DFPT_Stern;
+    const std::vector<double> zero_v(rho.nrxx);
+    ModuleDFPT::DFPT_HamiltShift op(cell, &rho, &wfc, zero_v, nullptr);
+    const int ik = 0;
+    const double shift_ry = -1.0;
+    op.set_context(gamma, ik);
+    op.set_shift(shift_ry);
+    const int one_step = 1;
+    const std::complex<double> drive(1.0, -0.5);
+    const std::vector<std::complex<double>> rhs(op.dimension(), drive);
+    const std::vector<std::vector<std::complex<double>>> no_occ;
+    const DFPT_Stern solver(wfc);
+    std::vector<std::complex<double>> dpsi;
+    const DFPT_Stern::Result cg = solver.solve_report(op, no_occ, rhs, one_step, tolerance, dpsi);
+
+    // The first step length is the inverse of the mean eigenvalue over all G.
+    const double modes = 33.0;
+    const double sum_e = 111.0;
+    const double sum_e2 = 411.0;
+    const double alpha = modes / sum_e;
+    const double rel_r2 = alpha * alpha * sum_e2 / modes - 1.0;
+    const double rel_residual = std::sqrt(rel_r2);
+    const std::complex<double> step = alpha * drive;
+    const std::vector<std::complex<double>> expected(rhs.size(), step);
+    EXPECT_EQ(cg.status, DFPT_Stern::Status::IterationLimit);
+    EXPECT_EQ(cg.iterations, one_step);
+    EXPECT_TRUE(cg.residual_available);
+    EXPECT_NEAR(cg.residual, rel_residual, tolerance);
+    ASSERT_EQ(dpsi.size(), expected.size());
+    check_field(dpsi, expected);
+}
+
 void init_fft(
     const ModuleBase::CommunicationDomain &pool,
     ModulePW::PW_Basis &rho,
@@ -270,12 +295,12 @@ void init_fft(
     const bool gamma_only = false;
     const int ranks = pool.size();
     const int rank = pool.rank();
-    rho.initmpi(ranks, rank, POOL_WORLD);
+    rho.initmpi(ranks, rank, pool.communicator());
     rho.initgrids(ModuleBase::TWO_PI, cell, grid_xy, grid_xy, nz);
     rho.initparameters(gamma_only, charge_cutoff);
     rho.setuptransform();
     rho.collect_local_pw();
-    wfc.initmpi(ranks, rank, POOL_WORLD);
+    wfc.initmpi(ranks, rank, pool.communicator());
     wfc.initgrids(ModuleBase::TWO_PI, cell, rho.nx, rho.ny, rho.nz);
     wfc.initparameters(gamma_only, wave_cutoff, nk, kpoints);
     wfc.setuptransform();
@@ -284,14 +309,10 @@ void init_fft(
 
 void check_pw_slabs(int nz, int nk, int block_z)
 {
-    ModuleBase::CommunicationDomain pool;
-    pool.initialize(POOL_WORLD);
+    const ModuleBase::CommunicationDomain pool = ModuleBase::world_comm_domain();
     const int ranks = pool.size();
     const int rank = pool.rank();
     SCOPED_TRACE(rank);
-    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
-    const int world_size = world.size();
-    EXPECT_EQ(ranks, world_size);
     const char *requested = std::getenv("DFPT_TEST_RANKS");
     if (requested != nullptr)
     {
@@ -304,11 +325,10 @@ void check_pw_slabs(int nz, int nk, int block_z)
     const int grid_xy = 10;
     const int block_xy = 1;
     const ModuleBase::Matrix3 cell;
-    ModulePW::PW_Basis_Big density("cpu", "double");
+    ModulePW::PW_Basis_Big rho("cpu", "double");
     ModulePW::PW_Basis_K_Big wfc("cpu", "double");
-    density.setbxyz(block_xy, block_xy, block_z);
+    rho.setbxyz(block_xy, block_xy, block_z);
     wfc.setbxyz(block_xy, block_xy, block_z);
-    ModulePW::PW_Basis &rho = density;
     const ModuleBase::Vector3<double> kpoints[] = {gamma, shifted_k};
     init_fft(pool, rho, wfc, cell, grid_xy, nz, nk, kpoints);
 
@@ -355,6 +375,7 @@ void check_pw_slabs(int nz, int nk, int block_z)
     }
     UnitCell empty;
     empty.tpiba2 = 1.0;
+    check_cg_step(empty, rho, wfc);
     ModuleDFPT::DFPT_HamiltShift op(empty, &rho, &wfc, potential, nullptr);
     for (int ik = 0; ik < nk; ++ik)
     {
@@ -421,8 +442,7 @@ void check_pw_slabs(int nz, int nk, int block_z)
 
 TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
 {
-    ModuleBase::CommunicationDomain pool;
-    pool.initialize(POOL_WORLD);
+    const ModuleBase::CommunicationDomain pool = ModuleBase::world_comm_domain();
     if (pool.size() != single_rank)
     {
         GTEST_SKIP() << "The finite-q sphere uses a single-rank charge FFT.";
@@ -471,26 +491,3 @@ TEST(DFPTHamiltShift, ThreeBlocksLeaveOneRealSpaceSlabEmptyOnFourRanks)
     check_pw_slabs(uneven_nz, two_k, block_z);
 }
 } // namespace
-
-int main(int argc, char **argv)
-{
-    int ranks = 1;
-    int rank = 0;
-    int threads = 1;
-    Parallel_Global::read_pal_param(argc, argv, ranks, threads, rank);
-    int group_size = 1;
-    int group_rank = 0;
-    int group = 0;
-    int pool_size = 1;
-    int pool_rank = 0;
-    int pool = 0;
-    const int bndpar = 1;
-    const int kpar = 1;
-    Parallel_Global::init_pools(ranks, rank, bndpar, kpar, group_size, group_rank, group, pool_size, pool_rank, pool);
-    GRID_WORLD = MPI_COMM_NULL;
-    DIAG_WORLD = MPI_COMM_NULL;
-    testing::InitGoogleTest(&argc, argv);
-    const int test_status = RUN_ALL_TESTS();
-    Parallel_Global::finalize_mpi();
-    return test_status;
-}

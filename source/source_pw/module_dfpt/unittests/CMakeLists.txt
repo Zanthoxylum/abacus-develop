@@ -198,7 +198,7 @@ addtest(
 addtest(
   TARGET MODULE_DFPT_stern_test
   KEEP_FEATURE_DEFINITIONS __MPI
-  LIBS dfpt_ut_config_stern ${config_libs}
+  LIBS dfpt_ut_config_stern dfpt_ut_config_pool ${config_libs}
   SOURCES test_dfpt_stern.cpp)
 
 addtest(

@@ -79,6 +79,7 @@ if(BUILD_TESTING)
     addtest(
       TARGET MODULE_DFPT_hamilt_shift_test
       LIBS module_dfpt device planewave
-      SOURCES unittests/test_dfpt_hamilt_shift.cpp)
+      SOURCES unittests/test_dfpt_hamilt_shift.cpp
+              ../../source_base/test/mpi_test_main.cpp)
   endif()
 endif()
