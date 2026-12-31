@@ -36,6 +36,8 @@ class Structure_Factor;
 
 namespace ModuleDFPT
 {
+/// Check local PW inputs before binding or copying the ground state.
+std::string pw_state_error(const DFPT_PW_InitContext &ctx);
 
 class XC_First_Order;
 

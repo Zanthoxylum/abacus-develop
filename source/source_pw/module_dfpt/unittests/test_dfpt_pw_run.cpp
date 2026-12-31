@@ -92,9 +92,13 @@ TEST_F(DFPT_PWRunTest, DielectricAndBornAreExposed)
         nullptr, 1.0, 15.0, nullptr, 0);
     dfpt.run();
 
-    // design-phase stubs return default-constructed matrices
-    ModuleBase::matrix eps = dfpt.get_dielectric_tensor();
-    ModuleBase::matrix born = dfpt.get_born_charges(0);
+    const ModuleDFPT::DFPT_PW::ResponseResult publication = dfpt.verify_response_qualification();
+    EXPECT_FALSE(publication.ok);
+
+    // Traversal without plane-wave bases produces no polar response.
+    const int atom_idx = 0;
+    const ModuleBase::matrix eps = dfpt.get_dielectric_tensor();
+    const ModuleBase::matrix born = dfpt.get_born_charges(atom_idx);
     EXPECT_EQ(eps.nr, 0);
     EXPECT_EQ(eps.nc, 0);
     EXPECT_EQ(born.nr, 0);
@@ -130,6 +134,15 @@ TEST_F(DFPT_PWRunTest, DftuReservationWithProviderRejectsInit)
                 ModuleBase::matrix(), nullptr, 1.0, 15.0, &dftu, 0);
         },
         ::testing::ExitedWithCode(1), "DFT\\+U with DFPT is not supported");
+}
+
+TEST(DFPT_PWRun, CannotReportSuccessBeforeInitialization)
+{
+    ModuleDFPT::DFPT_PW driver;
+    const ModuleDFPT::DFPT_PW::ResponseResult run_status = driver.run_report();
+    EXPECT_FALSE(run_status.ok);
+    const size_t init_pos = run_status.message.find("init must precede");
+    EXPECT_NE(init_pos, std::string::npos);
 }
 
 TEST(DFPT_PWForwarding, LinKnobsReachDataLayer)

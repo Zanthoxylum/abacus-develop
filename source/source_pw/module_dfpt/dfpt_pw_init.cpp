@@ -46,7 +46,7 @@ void DFPT_PW::Impl::setup_q_list(UnitCell &ucell)
     // for plain phonon runs (compute_q0 off). See validate_q_ordering.
     validate_q_ordering(qlist_, data_.get_compute_q0());
     // The unwired q-list skeleton does not consume a ground-state IBZ mesh.
-    if (pw_rho_ != nullptr && pw_wfc_ != nullptr && sf_ != nullptr)
+    if (wired())
     {
         const bool ibz_requested = ModuleSymmetry::Symmetry::symm_flag != -1;
         for (int iq = 0; iq < qlist_.get_nq(); ++iq)
@@ -117,22 +117,20 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
 {
     ModuleBase::TITLE("DFPT_PW", "init");
     ModuleBase::timer::start("DFPT_PW", "init");
-    // ctx.{psi,wg,veff_r,eig} are valid non-null pointers even in skeleton
-    // mode: the empty Psi / matrix objects still carry the queryable nk /
-    // nbands / nrxx shape fields consumed by the init helpers; ucell is
-    // always a non-null per the public wrapper (it takes a reference).
+    const std::string error = pw_state_error(ctx);
+    if (!error.empty())
+    {
+        ModuleBase::WARNING_QUIT("DFPT_PW::init", error);
+    }
+
     UnitCell *const ucell = ctx.ucell;
     const psi::Psi<std::complex<double>> *const psi = ctx.psi;
-    ModulePW::PW_Basis *const pw_rho = ctx.pw_rho;
-    ModulePW::PW_Basis_K *const pw_wfc = ctx.pw_wfc;
-    Structure_Factor *const sf = ctx.sf;
-
     pimpl_->ucell_ = ucell;
+    pimpl_->pw_rho_ = ctx.pw_rho;
+    pimpl_->pw_wfc_ = ctx.pw_wfc;
+    pimpl_->sf_ = ctx.sf;
     pimpl_->gs_psi_ = *psi;
     pimpl_->gs_time_reversal_reduced_ = ctx.gs_time_reversal_reduced;
-    pimpl_->pw_rho_ = pw_rho;
-    pimpl_->pw_wfc_ = pw_wfc;
-    pimpl_->sf_ = sf;
     pimpl_->veff_r_ = *ctx.veff_r;
     pimpl_->vxc_r_.clear();
     if (ctx.vxc_r != nullptr)
@@ -156,35 +154,19 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
         }
     }
 
-    validate_insulating_occupations(*ctx.wg, *ctx.eig);
-
-    // DFT+U guard: the ground state now supports PW-basis DFT+U and wires a
-    // provider when dft_plus_u is enabled, but every DFPT U hook
-    // (DFPT_Rho::cal_docc, DFPT_Pert::build_dv_u, DFPT_Q0 born/docc
-    // contractions, DFPT_Phon::dftu_onsite) is a no-op reservation (U0).
-    // Running anyway would converge cleanly while silently dropping the
-    // whole first-order U response, so reject explicitly until U1 lands
-    // (same fail-loud pattern as the metallic-sampling guard above).
-    if (ctx.dftu != nullptr)
-    {
-        ModuleBase::WARNING_QUIT(
-            "DFPT_PW::init", "DFT+U with DFPT is not supported yet: the "
-                             "first-order U response is not implemented "
-                             "(U0 reservation); rerun with dft_plus_u 0.");
-    }
-
     pimpl_->setup_q_list(*ucell);
 
     const int nk = psi->get_nk();
     const int nbands = psi->get_nbands();
     const int npw_max = psi->get_current_ngk();
-    const int nrxx = (pw_rho != nullptr) ? pw_rho->nrxx : 0;
+    const bool has_pw_inputs = pimpl_->wired();
+    const int nrxx = has_pw_inputs ? ctx.pw_rho->nrxx : 0;
     const int nspin = 1;
     const int nat = ucell->nat;
 
-    if (pw_rho != nullptr && pw_wfc != nullptr && sf != nullptr)
+    if (has_pw_inputs)
     {
-        pimpl_->pert_.init(*ucell, pw_rho, pw_wfc, *sf);
+        pimpl_->pert_.init(*ucell, ctx.pw_rho, ctx.pw_wfc, *ctx.sf);
         pimpl_->init_submodules(ctx, nk, nbands, npw_max, nrxx, nspin, nat);
     }
     else

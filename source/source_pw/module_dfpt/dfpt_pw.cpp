@@ -10,6 +10,7 @@
 #include "dfpt_q0.h"
 #include "dfpt_rho.h"
 #include "dfpt_stern.h"
+#include "dfpt_validation.h"
 #include "source_base/constants.h"
 #include "source_base/global_function.h"
 #include "source_base/timer.h"
@@ -34,7 +35,93 @@ DFPT_PW::Impl::Impl() {}
 
 DFPT_PW::Impl::~Impl() {}
 
-bool DFPT_PW::Impl::wired() const { return pw_rho_ != nullptr && pw_wfc_ != nullptr; }
+namespace
+{
+bool q_list_only(const DFPT_PW_InitContext &ctx)
+{
+    const bool no_bases = !ctx.pw_rho && !ctx.pw_wfc && !ctx.sf;
+    const bool no_fields = ctx.psi->size() == 0 && ctx.veff_r->empty() && !ctx.xc && !ctx.vxc_r;
+    const bool empty_wg = ctx.wg->nr == 0 && ctx.wg->nc == 0;
+    const bool empty_eig = ctx.eig->nr == 0 && ctx.eig->nc == 0;
+    return no_bases && no_fields && empty_wg && empty_eig && !ctx.gs_time_reversal_reduced;
+}
+
+} // namespace
+
+std::string pw_state_error(const DFPT_PW_InitContext &ctx)
+{
+    if (!ctx.ucell)
+    {
+        return "Missing DFPT input ucell";
+    }
+    if (!ctx.psi)
+    {
+        return "Missing DFPT input psi";
+    }
+    if (!ctx.veff_r)
+    {
+        return "Missing DFPT input veff_r";
+    }
+    if (!ctx.wg)
+    {
+        return "Missing DFPT input wg";
+    }
+    if (!ctx.eig)
+    {
+        return "Missing DFPT input eig";
+    }
+    if (ctx.ucell->nat <= 0 || ctx.ucell->ntype <= 0 || !ctx.ucell->atoms)
+    {
+        return "DFPT requires a populated unit cell";
+    }
+    if (ctx.dftu)
+    {
+        return "DFT+U with DFPT is not supported yet: the first-order U response is not implemented "
+               "(U0 reservation); rerun with dft_plus_u 0.";
+    }
+    if (!ctx.pw_rho || !ctx.pw_wfc || !ctx.sf)
+    {
+        if (q_list_only(ctx))
+        {
+            return {};
+        }
+        return "DFPT response requires pw_rho, pw_wfc and sf together";
+    }
+    const psi::Psi<std::complex<double>> &psi_g = *ctx.psi;
+    const ModulePW::PW_Basis_K &wfc_basis = *ctx.pw_wfc;
+    const int nk = psi_g.get_nk();
+    const int nbands = psi_g.get_nbands();
+    const bool k_first = psi_g.size() > 0 && psi_g.get_k_first();
+    const bool has_npw_by_k = nk == wfc_basis.nks && wfc_basis.npwk != nullptr;
+    const bool fits_basis = wfc_basis.npwk_max > 0 && psi_g.get_nbasis() >= wfc_basis.npwk_max;
+    if (!k_first || !has_npw_by_k || !fits_basis)
+    {
+        return "Ground-state wavefunctions must cover the k-point basis";
+    }
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        const int npw_k = wfc_basis.npwk[ik];
+        if (npw_k < 0 || npw_k > wfc_basis.npwk_max)
+        {
+            return "Invalid local plane-wave count for the k-point basis";
+        }
+    }
+    // An empty local potential is valid on a rank with no real-space planes.
+    const int nrxx = ctx.pw_rho->nrxx;
+    const bool valid_grid = ctx.pw_rho->nxyz > 0 && nrxx >= 0;
+    if (!valid_grid || ctx.veff_r->size() != static_cast<size_t>(nrxx))
+    {
+        return "veff_r must match the local charge grid";
+    }
+    const bool has_vxc = ctx.vxc_r != nullptr && !ctx.vxc_r->empty();
+    if (has_vxc && ctx.vxc_r->size() != ctx.veff_r->size())
+    {
+        return "vxc_r must be empty or match the local charge grid";
+    }
+    return gs_band_error(*ctx.wg, *ctx.eig, nk, nbands);
+}
+
+bool DFPT_PW::Impl::wired() const { return pw_rho_ != nullptr && pw_wfc_ != nullptr && sf_ != nullptr; }
 
 std::string DFPT_PW::Impl::response_context(
     const char *stage,

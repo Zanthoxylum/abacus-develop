@@ -29,15 +29,17 @@ void validate_scf_convergence(bool converged)
     }
 }
 
-void validate_insulating_occupations(const ModuleBase::matrix &weights, const ModuleBase::matrix &eigenvalues)
+namespace
+{
+std::string band_error(const ModuleBase::matrix &weights, const ModuleBase::matrix &eigenvalues)
 {
     if (weights.nr == 0 || weights.nc == 0)
     {
-        return;
+        return {};
     }
     if (weights.nr != eigenvalues.nr || weights.nc != eigenvalues.nc)
     {
-        ModuleBase::WARNING_QUIT("DFPT", "occupation and eigenvalue matrix shapes differ");
+        return "occupation and eigenvalue matrix shapes differ";
     }
     const double fraction_tolerance = 1.0e-3; ///< negligible smearing tails relative to the full k weight
     const double gap_floor = 1.0e-10;         ///< Ry: resolve the occupied/empty boundary above numerical degeneracy
@@ -48,17 +50,16 @@ void validate_insulating_occupations(const ModuleBase::matrix &weights, const Mo
         const double reference = weights(ik, 0);
         if (!std::isfinite(reference) || reference < 0.0)
         {
-            ModuleBase::WARNING_QUIT("DFPT", "invalid reference occupation");
+            return "invalid reference occupation";
         }
         if (reference == 0.0)
         {
-            // The projector still reads these weights, but this k point
-            // contributes no eigenvalues to the insulating gap.
             for (int ib = 1; ib < weights.nc; ++ib)
             {
-                if (!std::isfinite(weights(ik, ib)))
+                const double weight = weights(ik, ib);
+                if (!std::isfinite(weight))
                 {
-                    ModuleBase::WARNING_QUIT("DFPT", "invalid band occupation at zero k weight");
+                    return "invalid band occupation at zero k weight";
                 }
             }
             continue;
@@ -71,12 +72,12 @@ void validate_insulating_occupations(const ModuleBase::matrix &weights, const Mo
             const double energy = eigenvalues(ik, ib);
             if (!std::isfinite(weight) || !std::isfinite(energy) || weight < 0.0)
             {
-                ModuleBase::WARNING_QUIT("DFPT", "invalid band occupation or eigenvalue");
+                return "invalid band occupation or eigenvalue";
             }
             const double fraction = weight / reference;
             if (fraction > fraction_tolerance && fraction < 1.0 - fraction_tolerance)
             {
-                ModuleBase::WARNING_QUIT("DFPT", "fractional band occupation: metallic DFPT is not supported");
+                return "fractional band occupation: metallic DFPT is not supported";
             }
             // Match the majority classifier used by the occupied projector.
             if (fraction > 0.5)
@@ -94,14 +95,49 @@ void validate_insulating_occupations(const ModuleBase::matrix &weights, const Mo
             message << "the occupied/empty gap at k index " << ik + 1 << " is " << empty_edge - occupied_edge
                     << " Ry; DFPT requires an insulating occupied subspace. Fixed occupations cannot split a "
                        "degenerate band multiplet; check the cutoff and the ground-state band structure.";
-            ModuleBase::WARNING_QUIT("DFPT", message.str());
+            return message.str();
         }
         highest_occupied = std::max(highest_occupied, occupied_edge);
         lowest_empty = std::min(lowest_empty, empty_edge);
     }
     if (lowest_empty - highest_occupied <= gap_floor)
     {
-        ModuleBase::WARNING_QUIT("DFPT", "the occupied/empty indirect gap is closed; metallic DFPT is not supported");
+        return "the occupied/empty indirect gap is closed; metallic DFPT is not supported";
+    }
+    return {};
+}
+
+bool matches_states(const ModuleBase::matrix &band_matrix, int nk, int nbands)
+{
+    const bool same_shape = band_matrix.nr == nk && band_matrix.nc == nbands;
+    return band_matrix.c != nullptr && same_shape;
+}
+
+} // namespace
+
+std::string gs_band_error(
+    const ModuleBase::matrix &weights,
+    const ModuleBase::matrix &eigenvalues,
+    int nk,
+    int nbands)
+{
+    if (!matches_states(weights, nk, nbands))
+    {
+        return "Ground-state occupations must match psi in k points and bands";
+    }
+    if (!matches_states(eigenvalues, nk, nbands))
+    {
+        return "Ground-state eigenvalues must match psi in k points and bands";
+    }
+    return band_error(weights, eigenvalues);
+}
+
+void validate_insulating_occupations(const ModuleBase::matrix &weights, const ModuleBase::matrix &eigenvalues)
+{
+    const std::string error = band_error(weights, eigenvalues);
+    if (!error.empty())
+    {
+        ModuleBase::WARNING_QUIT("DFPT", error);
     }
 }
 

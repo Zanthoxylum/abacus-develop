@@ -409,6 +409,10 @@ DFPT_PW::ResponseResult DFPT_PW::run_report()
 {
     ModuleBase::TITLE("DFPT_PW", "run_report");
     ModuleBase::timer::Scope timer("DFPT_PW", "run_report");
+    if (pimpl_->ucell_ == nullptr)
+    {
+        return ResponseResult::failure("DFPT_PW::init must precede the response calculation");
+    }
     const ResponseResult xc_status = pimpl_->require_xc();
     if (!xc_status.ok)
     {

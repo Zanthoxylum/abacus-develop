@@ -40,6 +40,13 @@ inline ModuleBase::Vector3<double> shifted_g_cart(
 /// allowed: its conduction complement can contain uncomputed PW states.
 void validate_insulating_occupations(const ModuleBase::matrix &weights, const ModuleBase::matrix &eigenvalues);
 
+/// Require both ground-state band matrices to match the supplied wavefunctions.
+std::string gs_band_error(
+    const ModuleBase::matrix &weights,
+    const ModuleBase::matrix &eigenvalues,
+    int nk,
+    int nbands);
+
 /// Retain requested bands up to the actual basis capacity, including all
 /// occupied states. Empty eigenstates are useful but are not mandatory.
 /// Return zero if the occupied manifold does not fit.
