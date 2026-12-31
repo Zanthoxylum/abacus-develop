@@ -1,9 +1,11 @@
 #include "dfpt_hamilt_shift.h"
 
 #include "dfpt_pert.h"
+#include "dfpt_pool.h"
 #include "source_base/constants.h"
 #include "source_base/global_function.h"
 #include "source_base/timer.h"
+#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 #include "source_basis/module_pw/pw_basis.h"
 #include "source_basis/module_pw/pw_basis_k.h"
@@ -15,6 +17,22 @@
 
 namespace ModuleDFPT
 {
+namespace
+{
+// Both loop bounds must be identical before the per-atom overlap reductions.
+void check_counts(const DFPT_Pool &pool, int nl_count, int atoms)
+{
+    const int pool_count = pool.max(nl_count);
+    const int pool_atoms = pool.max(atoms);
+    const bool nonnegative = nl_count >= 0 && atoms >= 0;
+    const bool same_counts = nl_count == pool_count && atoms == pool_atoms;
+    const bool mismatch = !nonnegative || !same_counts;
+    if (pool.any(mismatch))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Inconsistent nonlocal projector dimensions within a PW pool.");
+    }
+}
+} // namespace
 
 DFPT_HamiltShift::DFPT_HamiltShift(
     const UnitCell &ucell,
@@ -22,13 +40,21 @@ DFPT_HamiltShift::DFPT_HamiltShift(
     ModulePW::PW_Basis_K *pw_wfc,
     const std::vector<double> &veff_r,
     const DFPT_Pert *pert)
-    : ucell_(&ucell), pw_rho_(pw_rho), pw_wfc_(pw_wfc), pert_(pert), veff_r_(veff_r), tpiba2_(ucell.tpiba2),
-      nrxx_(pw_rho != nullptr ? pw_rho->nrxx : 0)
+    : ucell_(&ucell), pw_rho_(pw_rho), pw_wfc_(pw_wfc), pert_(pert), veff_r_(veff_r), tpiba2_(ucell.tpiba2)
 {
+    if (!pw_wfc_)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing wavefunction basis.");
+    }
+    nrxx_ = pw_rho_ ? pw_rho_->nrxx : 0;
+    const DFPT_Pool pool(*pw_wfc_);
+    check_counts(pool, ucell_->ntype, ucell_->nat);
     for (int it = 0; it < ucell_->ntype; ++it)
     {
         const pseudo &ncpp = ucell_->atoms[it].ncpp;
-        if (ncpp.tvanp || ncpp.has_so)
+        check_counts(pool, ncpp.nh, ucell_->atoms[it].na);
+        const bool unsupported = ncpp.tvanp || ncpp.has_so;
+        if (pool.any(unsupported))
         {
             ModuleBase::WARNING_QUIT(
                 "DFPT_HamiltShift", "the shifted Sternheimer operator is implemented for "
@@ -118,10 +144,12 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
     ModuleBase::TITLE("DFPT_HamiltShift", "apply");
     ModuleBase::timer::start("DFPT_HamiltShift", "apply");
     const int npw = kq_.get_npwk();
-    if (npw <= 0 || x == nullptr || y == nullptr)
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool missing_vec = !x || !y;
+    const bool invalid = npw <= 0 || missing_vec;
+    if (pool.any(invalid))
     {
-        ModuleBase::timer::end("DFPT_HamiltShift", "apply");
-        return;
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing shifted Hamiltonian input or output.");
     }
     // kinetic part minus the eigenvalue shift
     for (int igl = 0; igl < npw; ++igl)
@@ -169,6 +197,7 @@ void DFPT_HamiltShift::apply(const std::complex<double> *x, std::complex<double>
                 becp_[mu] += std::conj(vkb[mu][igl]) * x[igl];
             }
         }
+        pool.sum(becp_);
         dbecp_.assign(nh, std::complex<double>(0.0, 0.0));
         for (int mu = 0; mu < nh; ++mu)
         {
@@ -197,6 +226,12 @@ double DFPT_HamiltShift::debug_t_vnl(const std::vector<std::complex<double>> &x)
     ModuleBase::TITLE("DFPT_HamiltShift", "debug_t_vnl");
     ModuleBase::timer::start("DFPT_HamiltShift", "debug_t_vnl");
     const int npw = kq_.get_npwk();
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool short_wave = x.size() < static_cast<size_t>(npw);
+    if (pool.any(short_wave))
+    {
+        ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing shifted Hamiltonian input.");
+    }
     double ekin = 0.0;
     for (int igl = 0; igl < npw; ++igl)
     {
@@ -220,6 +255,9 @@ double DFPT_HamiltShift::debug_t_vnl(const std::vector<std::complex<double>> &x)
                 becp_[mu] += std::conj(vkb[mu][igl]) * x[igl];
             }
         }
+        // Keep the bra local so this energy, like the kinetic term, is additive over G shards.
+        const std::vector<std::complex<double>> local_becp = becp_;
+        pool.sum(becp_);
         dbecp_.assign(nh, std::complex<double>(0.0, 0.0));
         for (int mu = 0; mu < nh; ++mu)
         {
@@ -234,7 +272,8 @@ double DFPT_HamiltShift::debug_t_vnl(const std::vector<std::complex<double>> &x)
         }
         for (int mu = 0; mu < nh; ++mu)
         {
-            vnl += std::real(std::conj(becp_[mu]) * dbecp_[mu]);
+            const std::complex<double> e_channel = std::conj(local_becp[mu]) * dbecp_[mu];
+            vnl += e_channel.real();
         }
     }
     ModuleBase::timer::end("DFPT_HamiltShift", "debug_t_vnl");
