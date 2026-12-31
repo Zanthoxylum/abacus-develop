@@ -152,6 +152,16 @@ private:
      */
     void interpolate_q_between(std::ifstream& ifq, std::vector<ModuleBase::Vector3<double>>& qvec);
 
+    /// Invalidate a partially read list and report the input error.
+    void reject_qfile(const std::string &reason);
+
+    /// Reduce the q mesh without the electronic grid's output arguments.
+    void reduce_qmesh(
+        const UnitCell &ucell,
+        const ModuleSymmetry::Symmetry &symm,
+        bool use_symm,
+        bool &match);
+
     /**
      * @brief Get irreps for each q-point.
      *

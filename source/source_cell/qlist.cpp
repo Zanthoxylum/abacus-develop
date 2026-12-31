@@ -4,7 +4,10 @@
 
 #include "qlist.h"
 
+#include "source_base/fs_compat.h"
+#include <iostream>
 #include <limits>
+#include <sstream>
 
 #include "module_symmetry/symmetry.h"
 #include "source_base/global_function.h"
@@ -12,11 +15,27 @@
 #include "source_base/formatter.h"
 #include "source_base/tool_quit.h"
 #include "unitcell.h"
-#include <algorithm>
 #include <cassert>
-#include <iomanip>
 
 namespace ModuleCell {
+
+namespace
+{
+// Keep a missing weight or interpolation count from consuming the next q point.
+template <typename T>
+bool read_qpoint(std::ifstream &ifq, ModuleBase::Vector3<double> &qvec, T &weight_or_count)
+{
+    std::string qline;
+    ifq >> std::ws;
+    if (!std::getline(ifq, qline))
+    {
+        return false;
+    }
+    std::istringstream row(qline);
+    row >> qvec.x >> qvec.y >> qvec.z >> weight_or_count;
+    return !row.fail();
+}
+} // namespace
 
 QList::QList() {}
 
@@ -42,9 +61,9 @@ void QList::generate_mesh(UnitCell& ucell, ModuleSymmetry::Symmetry& symm,
     this->nks = this->nkstot;
 
     // Star reduction: always use symmetry, always include the -q partner.
+    const bool use_symm = true;
     bool match = true;
-    std::string skpt;
-    this->reduce_by_symmetry(ucell, symm, true, skpt, match, GlobalV::MY_RANK, GlobalV::ofs_running);
+    this->reduce_qmesh(ucell, symm, use_symm, match);
     if (!match)
     {
         ModuleBase::WARNING("QList::generate_mesh",
@@ -74,70 +93,78 @@ void QList::generate_mesh(UnitCell& ucell, ModuleSymmetry::Symmetry& symm,
     }
 }
 
+void QList::reject_qfile(const std::string &reason)
+{
+    ModuleBase::WARNING("QList::read_from_file", reason);
+    this->nkstot = 0;
+    this->nkstot_nospin = 0;
+    this->nks = 0;
+    this->is_mp = false;
+    this->kc_done = false;
+    this->kd_done = false;
+    this->renew(this->nkstot);
+    this->kl_segids.clear();
+    this->nirr_.clear();
+    this->irrep_modes_.clear();
+}
+
 void QList::read_from_file(const std::string& filename, UnitCell& ucell) {
     std::ifstream ifq(filename.c_str());
     if (!ifq)
     {
-        ModuleBase::WARNING("QList::read_from_file", "Can not find the q-points file.");
-        this->nkstot = this->nks = 0;
+        this->reject_qfile("Can not find the q-points file.");
         return;
     }
 
-    ifq >> std::setiosflags(std::ios::uppercase);
-    ifq.clear();
-    ifq.seekg(0);
-
-    // find the "Q_POINTS" (or "QPOINTS" / "Q") header, mirroring read_kpoints
     std::string word;
-    std::string qword;
-    int ierr = 0;
-    while (ifq.good())
+    bool found_header = false;
+    const std::streamsize line_limit = std::numeric_limits<std::streamsize>::max();
+    while (ifq >> word)
     {
-        ifq >> word;
-        ifq.ignore(150, '\n');
-        if (word == "Q_POINTS" || word == "QPOINTS" || word == "Q")
+        ifq.ignore(line_limit, '\n');
+        found_header = word == "Q_POINTS" || word == "QPOINTS" || word == "Q";
+        if (found_header)
         {
-            ierr = 1;
             break;
         }
-        ifq.rdstate();
     }
-    if (ierr == 0)
+    if (!found_header)
     {
-        ModuleBase::WARNING("QList::read_from_file", "symbol Q_POINTS not found.");
-        this->nkstot = this->nks = 0;
+        this->reject_qfile("symbol Q_POINTS not found.");
         return;
     }
 
+    std::string qword;
     ModuleBase::GlobalFunc::READ_VALUE(ifq, this->nkstot);
     this->k_nkstot = this->nkstot;
     ModuleBase::GlobalFunc::READ_VALUE(ifq, qword);
+    if (!ifq)
+    {
+        this->reject_qfile("Invalid q-point count or missing coordinate type.");
+        return;
+    }
     this->k_kword = qword;
 
     const int max_qpoints = 100000;
     if (this->nkstot < 0 || this->nkstot > max_qpoints)
     {
-        ModuleBase::WARNING("QList::read_from_file", "nkstot is negative or greater than MAX_QPOINTS.");
-        this->nkstot = this->nks = 0;
+        this->reject_qfile("nkstot is negative or greater than MAX_QPOINTS.");
         return;
     }
 
-    int q_type = 0;
-    if (this->nkstot == 0) // Monkhorst-Pack mesh
+    const bool line_direct = qword == "Line_Direct" || qword == "L" || qword == "Line";
+    const bool line_cart = qword == "Line_Cartesian";
+    const bool is_line = line_direct || line_cart;
+    const bool cartesian = line_cart || qword == "Cartesian" || qword == "C";
+    this->is_mp = this->nkstot == 0;
+    this->kl_segids.clear();
+    if (this->is_mp)
     {
-        this->is_mp = true;
-        if (qword == "Gamma")
+        const bool use_mp = qword == "Monkhorst-Pack" || qword == "MP" || qword == "mp";
+        const bool valid_mesh = use_mp || qword == "Gamma";
+        if (!valid_mesh)
         {
-            q_type = 0;
-        }
-        else if (qword == "Monkhorst-Pack" || qword == "MP" || qword == "mp")
-        {
-            q_type = 1;
-        }
-        else
-        {
-            ModuleBase::WARNING("QList::read_from_file", "neither Gamma nor Monkhorst-Pack.");
-            this->nkstot = this->nks = 0;
+            this->reject_qfile("neither Gamma nor Monkhorst-Pack.");
             return;
         }
 
@@ -150,80 +177,102 @@ void QList::read_from_file(const std::string& filename, UnitCell& ucell) {
             && this->nmp[0] * this->nmp[1] <= std::numeric_limits<int>::max() / this->nmp[2];
         if (!ifq || !dims_positive || !product_fits_int)
         {
-            ModuleBase::WARNING("QList::read_from_file",
-                                "invalid Monkhorst-Pack grid dimensions in the q-points file.");
-            this->nkstot = this->nks = 0;
+            this->reject_qfile("invalid Monkhorst-Pack grid dimensions in the q-points file.");
             return;
         }
-        double koffset[3] = {0.0, 0.0, 0.0};
-        if (!(ifq >> koffset[0] >> koffset[1] >> koffset[2]))
+        double q_offset[3];
+        if (!(ifq >> q_offset[0] >> q_offset[1] >> q_offset[2]))
         {
-            ModuleBase::WARNING("QList::read_from_file", "Missing q-point offsets in the q-points file.");
+            this->reject_qfile("Missing q-point offsets in the q-points file.");
+            return;
         }
-        this->Monkhorst_Pack(this->nmp, koffset, q_type);
+
+        // Reuse the unshifted mesh and its weights. On shifted axes combine
+        // the integer terms first so cancellation cannot erase a small offset.
+        const double no_offset[3] = {};
+        const int q_type = use_mp ? 1 : 0;
+        this->Monkhorst_Pack(this->nmp, no_offset, q_type);
+        const int stride[3] = {1, this->nmp[0], this->nmp[0] * this->nmp[1]};
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            if (q_offset[axis] == 0.0)
+            {
+                continue;
+            }
+            const int nq_axis = this->nmp[axis];
+            const double divisor = use_mp ? 2.0 * nq_axis : nq_axis;
+            for (int iq = 0; iq < this->nkstot; ++iq)
+            {
+                const int axis_index = iq / stride[axis] % nq_axis;
+                const double q_index = use_mp ? 2.0 * axis_index + 1.0 - nq_axis : axis_index;
+                this->kvec_d[iq][axis] = (q_index + q_offset[axis]) / divisor;
+            }
+        }
     }
     else // explicit list or line path
     {
-        if (qword == "Cartesian" || qword == "C")
+        const bool direct = line_direct || qword == "Direct" || qword == "D";
+        const bool valid_coords = cartesian || direct;
+        if (!valid_coords)
         {
-            this->renew(this->nkstot);
-            for (int i = 0; i < this->nkstot; ++i)
+            this->reject_qfile("neither Cartesian nor Direct qpoint.");
+            return;
+        }
+        std::vector<ModuleBase::Vector3<double>> &qvec = cartesian ? this->kvec_c : this->kvec_d;
+        if (is_line)
+        {
+            this->interpolate_q_between(ifq, qvec);
+            for (double &weight : wk)
             {
-                ifq >> kvec_c[i].x >> kvec_c[i].y >> kvec_c[i].z;
-                ModuleBase::GlobalFunc::READ_VALUE(ifq, wk[i]);
+                weight = 1.0;
             }
-            this->kc_done = true;
-        }
-        else if (qword == "Direct" || qword == "D")
-        {
-            this->renew(this->nkstot);
-            for (int i = 0; i < this->nkstot; ++i)
-            {
-                ifq >> kvec_d[i].x >> kvec_d[i].y >> kvec_d[i].z;
-                ModuleBase::GlobalFunc::READ_VALUE(ifq, wk[i]);
-            }
-            this->kd_done = true;
-        }
-        else if (qword == "Line_Direct" || qword == "L" || qword == "Line")
-        {
-            interpolate_q_between(ifq, kvec_d);
-            std::for_each(wk.begin(), wk.end(), [](double& d) { d = 1.0; });
-            this->kd_done = true;
-        }
-        else if (qword == "Line_Cartesian")
-        {
-            interpolate_q_between(ifq, kvec_c);
-            std::for_each(wk.begin(), wk.end(), [](double& d) { d = 1.0; });
-            this->kc_done = true;
         }
         else
         {
-            ModuleBase::WARNING("QList::read_from_file", "neither Cartesian nor Direct qpoint.");
-            this->nkstot = this->nks = 0;
-            return;
+            this->renew(this->nkstot);
+            for (int iq = 0; iq < this->nkstot; ++iq)
+            {
+                if (!read_qpoint(ifq, qvec[iq], wk[iq]))
+                {
+                    this->reject_qfile("Invalid q-point coordinates or weight.");
+                    return;
+                }
+            }
         }
     }
 
-    this->nkstot_nospin = this->nks = this->nkstot;
+    this->nkstot_nospin = this->nkstot;
+    this->nks = this->nkstot;
 
-    // complement the coordinates: fill the missing representation
-    if (!this->kc_done && this->kd_done)
-    {
-        this->kvec_d2c(ucell.G);
-        this->kc_done = true;
-    }
-    else if (this->kc_done && !this->kd_done)
+    if (cartesian)
     {
         this->kvec_c2d(ucell.latvec);
-        this->kd_done = true;
     }
+    else
+    {
+        // Even tiny QFILE components can select a finite-q response.
+        for (int iq = 0; iq < this->nkstot; ++iq)
+        {
+            this->kvec_c[iq] = this->kvec_d[iq] * ucell.G;
+        }
+    }
+    this->kc_done = true;
+    this->kd_done = true;
 
     // weights: a mesh or explicit list is normalized to sum 1; a line path
     // keeps its unnormalized weights (each point weight 1)
-    if (this->k_kword != "Line_Direct" && this->k_kword != "L" && this->k_kword != "Line"
-        && this->k_kword != "Line_Cartesian")
+    if (!is_line)
     {
-        this->normalize_wk(1);
+        const int q_degeneracy = 1;
+        this->normalize_wk(q_degeneracy);
+    }
+
+    if (GlobalV::MY_RANK == 0)
+    {
+        const std::string qfile_path = ModuleBase::absolute_path_for_log(filename);
+        const std::string read_msg = "Rank 0 read QFILE " + qfile_path;
+        std::cout << read_msg << std::endl;
+        GlobalV::ofs_running << read_msg << std::endl;
     }
 
     // no symmetry reduction (no symmetry object in this interface), so no
@@ -241,19 +290,21 @@ void QList::interpolate_q_between(std::ifstream& ifq, std::vector<ModuleBase::Ve
 
     // recalculate nkstot
     this->nkstot = 0;
-    this->kl_segids.clear();
-    this->kl_segids.shrink_to_fit();
     int qpt_segid = 0;
     for (int iqs = 0; iqs < nqs_special; ++iqs)
     {
-        ifq >> qs[iqs].x;
-        ifq >> qs[iqs].y;
-        ifq >> qs[iqs].z;
-        ModuleBase::GlobalFunc::READ_VALUE(ifq, nql[iqs]);
+        if (!read_qpoint(ifq, qs[iqs], nql[iqs]))
+        {
+            ModuleBase::WARNING_QUIT("QList::interpolate_q_between", "Invalid line-mode q-point or count.");
+        }
         if (nql[iqs] <= 0)
         {
             ModuleBase::WARNING_QUIT("QList::interpolate_q_between",
                                      "Line-mode interpolation counts must be positive.");
+        }
+        if (nql[iqs] > std::numeric_limits<int>::max() - this->nkstot)
+        {
+            ModuleBase::WARNING_QUIT("QList::interpolate_q_between", "Too many interpolated q-points.");
         }
         this->nkstot += nql[iqs];
         if ((nql[iqs] == 1) && (iqs != (nqs_special - 1)))
@@ -350,6 +401,15 @@ void QList::reduce_by_symmetry(const UnitCell& ucell,
     (void)skpt;
     (void)my_rank;
     (void)ofs_running;
+    this->reduce_qmesh(ucell, symm, use_symm, match);
+}
+
+void QList::reduce_qmesh(
+    const UnitCell &ucell,
+    const ModuleSymmetry::Symmetry &symm,
+    const bool use_symm,
+    bool &match)
+{
     // q-points are spin-free: build the point-group operations and always
     // double them by the time-reversal operation -q (no magnetic group).
     std::vector<ModuleBase::Matrix3> kgmatrix(48 * 2);
