@@ -175,18 +175,16 @@ std::string DFPT_Phon::accumulate_electron(
         return "reason=InvalidInput incomplete displacement k list pool_rank=" + std::to_string(bad_rank);
     }
 
+    const double mass_row = ucell_->atoms[ucell_->iat2it[atom_idx]].mass;
     for (int iat = 0; iat < nat; ++iat)
     {
+        const double mass_pair = mass_row * ucell_->atoms[ucell_->iat2it[iat]].mass;
+        const double mass_norm = std::sqrt(mass_pair);
         for (int idir = 0; idir < 3; ++idir)
         {
             const int cola = 3 * iat + idir;
-            // ---- term 2 <dpsi^b | dV^a_ext | psi> over all k,n ----
-            // Hermitian (2n+1) accumulation: the row element gets X_ba and
-            // the transposed element gets conj(X_ba); the self-consistent
-            // response of dpsi^b already contains the screening, and the
-            // Hartree-xc kernel quadratic term cancels the <dpsi|dV_sc|psi>
-            // cross terms by the variational identity, so only the bare
-            // external perturbation appears here
+            // Screening is already in dpsi. Sum the bare cross term over G
+            // before adding X_ba and its Hermitian partner.
             const DFPT_Pert::BareDV bare = pert_->build_dv(q_idx, iat, idir, data);
             std::complex<double> cross(0.0, 0.0);
             const std::string row_error = cross_sum(pool, *pert_, bare, dpsi_disp, psi, wg, cross);
@@ -194,8 +192,7 @@ std::string DFPT_Phon::accumulate_electron(
             {
                 return row_error;
             }
-            const double mass_norm =
-                std::sqrt(ucell_->atoms[ucell_->iat2it[atom_idx]].mass * ucell_->atoms[ucell_->iat2it[iat]].mass);
+            pool.sum(cross);
             dynmat_accum_(rowb, cola) += cross / mass_norm;
             dynmat_accum_(cola, rowb) += std::conj(cross) / mass_norm;
 
@@ -461,6 +458,9 @@ void DFPT_Phon::accum_d2_same_atom(
             d2sum += wg(ik, ib) * expect / static_cast<double>(pw_rho_->nxyz);
         }
     }
+    // Each FFT slab already uses the full grid size nxyz.
+    const DFPT_Pool pool(*pw_rho_);
+    pool.sum(d2sum);
     const double inv_m = 1.0 / ucell_->atoms[ucell_->iat2it[atom_idx]].mass;
     dynmat_accum_(rowb, cola) += d2sum * inv_m;
     if (cola != rowb)
