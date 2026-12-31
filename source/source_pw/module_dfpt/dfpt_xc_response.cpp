@@ -1,5 +1,7 @@
 #include "dfpt_xc_response.h"
 
+#include "dfpt_pool.h"
+
 #include <array>
 #include <cstddef>
 
@@ -11,6 +13,29 @@ const int lda = 1;
 const int gga = 2;
 const int ncart = 3;
 } // namespace
+
+bool valid_xc_grid(const ModulePW::PW_Basis &basis)
+{
+    const DFPT_Pool pool(basis);
+    const int rank = pool.rank();
+    const int ranks = pool.size();
+    if (basis.poolrank != rank || basis.poolnproc != ranks)
+    {
+        return false;
+    }
+    if (basis.nx <= 0 || basis.ny <= 0 || basis.nz <= 0 || basis.nplane < 0)
+    {
+        return false;
+    }
+    const long long plane = static_cast<long long>(basis.nx) * basis.ny;
+    const bool fits_z = basis.startz_current >= 0 && basis.nplane <= basis.nz - basis.startz_current;
+    if (!fits_z || plane != basis.nxy || plane * basis.nplane != basis.nrxx)
+    {
+        return false;
+    }
+    const bool has_slabs = basis.startz && basis.numz;
+    return has_slabs && basis.startz[rank] == basis.startz_current && basis.numz[rank] == basis.nplane;
+}
 
 bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &response_basis)
 {

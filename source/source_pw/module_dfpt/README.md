@@ -10,6 +10,13 @@ q explicitly. The real-space grids must agree even when the two reciprocal
 cutoffs differ. A missing kernel, incompatible grid or absent ground-state
 XC potential for an NLCC species stops the response before publication.
 
+The CPU kernel is distributed over the real-space slabs of a single PW
+pool. Ground-state setup checks charge storage and the production pool
+before using it. All participants agree on the Libxc components, parameters,
+weights and the need for an NLCC potential. A GGA kernel uses one forward
+and three inverse transforms even on empty slabs. Each rank retains only
+its own gradient and derivative values. LDA needs no gradient transforms.
+
 The response implementation currently supports single-rank, nonmagnetic,
 insulating NC-pseudopotential calculations. It rejects an unconverged GS SCF
 endpoint and an occupied/empty degeneracy or inversion, including a degenerate

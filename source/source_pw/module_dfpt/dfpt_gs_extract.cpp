@@ -8,8 +8,11 @@
 #include "source_hamilt/module_xc/libxc_abacus.h"
 #endif
 #include "source_base/matrix.h"
+#include "source_base/parallel_cell.h"
+#include "source_base/parallel_comm.h"
 #include "source_base/tool_quit.h"
 
+#include <cmath>
 #include <sstream>
 
 namespace ModuleDFPT
@@ -17,7 +20,9 @@ namespace ModuleDFPT
 
 std::vector<double> extract_veff_smooth(const ModuleBase::matrix &veff_smooth, int nrxx)
 {
-    if (veff_smooth.nc != nrxx)
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const bool invalid = nrxx < 0 || veff_smooth.nc != nrxx || (nrxx > 0 && veff_smooth.nr < 1);
+    if (world.max(invalid))
     {
         ModuleBase::WARNING_QUIT("ModuleDFPT::extract_veff_smooth", "veff_smooth is not on the rho grid");
     }
@@ -32,7 +37,11 @@ std::vector<double> extract_veff_smooth(const ModuleBase::matrix &veff_smooth, i
 void validate_xc_functional(const UnitCell &ucell)
 {
     const int xc_func_type = XC_Functional::get_func_type();
-    if (xc_func_type != 1 && xc_func_type != 2)
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int lda = 1;
+    const int gga = 2;
+    const bool unsupported = xc_func_type != lda && xc_func_type != gga;
+    if (world.max(unsupported))
     {
         std::stringstream msg;
         msg << "DFPT supports LDA/GGA functionals only; the ground-state functional '" << ucell.atoms[0].ncpp.xc_func
@@ -44,6 +53,20 @@ void validate_xc_functional(const UnitCell &ucell)
 std::unique_ptr<XC_First_Order> build_xc_kernel(const Charge &charge, const ModulePW::PW_Basis &rho_basis)
 {
 #ifdef __LIBXC
+    // Public XC uses POOL_WORLD. Establish the single production pool before
+    // dereferencing local charge arrays or entering any PW collective.
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const bool same_grid = charge.rhopw == &rho_basis && charge.nrxx == rho_basis.nrxx;
+    const bool missing_valence = charge.nrxx > 0 && (!charge.rho || !charge.rho[0]);
+    bool invalid = !same_grid || missing_valence || charge.nrxx < 0 || charge.nspin != 1;
+#ifdef __MPI
+    const bool same_pool = rho_basis.pool_world != MPI_COMM_NULL && rho_basis.pool_world == POOL_WORLD;
+    invalid = invalid || !same_pool || rho_basis.poolnproc != world.size() || rho_basis.poolrank != world.rank();
+#endif
+    if (world.max(invalid))
+    {
+        return nullptr;
+    }
     const bool has_core = charge.rho_core != nullptr;
     std::vector<double> rho0_r(rho_basis.nrxx, 0.0);
     for (int ir = 0; ir < rho_basis.nrxx; ++ir)
@@ -85,25 +108,43 @@ std::vector<double> build_nlcc_vxc(
             break;
         }
     }
-    if (!nlcc_any)
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    const int need_vxc = world.sum(nlcc_any);
+    if (need_vxc != 0 && need_vxc != world.size())
+    {
+        ModuleBase::WARNING_QUIT(
+            "ModuleDFPT::build_nlcc_vxc", "the nonlinear core correction flag differs between processes");
+    }
+    if (!need_vxc)
     {
         return {};
     }
-    const std::tuple<double, double, ModuleBase::matrix> etxc_vtxc_v = XC_Functional::v_xc(
-        rho_basis.nrxx, &charge, &ucell, 1, false, false, gga_grad, XC_Functional::get_hybrid_alpha(),
-        XC_Functional::get_hse_omega());
-    const ModuleBase::matrix &v_xc_mat = std::get<2>(etxc_vtxc_v);
-    if (v_xc_mat.nr > 0 && v_xc_mat.nc == rho_basis.nrxx)
+    const bool missing_core = rho_basis.nrxx > 0 && !charge.rho_core;
+    if (world.max(missing_core))
     {
-        std::vector<double> vxc_r(rho_basis.nrxx, 0.0);
-        for (int ir = 0; ir < rho_basis.nrxx; ++ir)
-        {
-            vxc_r[ir] = v_xc_mat(0, ir);
-        }
-        return vxc_r;
+        return {};
     }
-    // The driver rejects a missing NLCC potential through the response report.
-    return {};
+    const int nspin = 1;
+    const bool domag = false;
+    const bool domag_z = false;
+    const double hybrid_alpha = XC_Functional::get_hybrid_alpha();
+    const double hse_omega = XC_Functional::get_hse_omega();
+    const std::tuple<double, double, ModuleBase::matrix> etxc_vtxc_v =
+        XC_Functional::v_xc(rho_basis.nrxx, &charge, &ucell, nspin, domag, domag_z, gga_grad, hybrid_alpha, hse_omega);
+    const ModuleBase::matrix &v_xc_mat = std::get<2>(etxc_vtxc_v);
+    const int nrxx = rho_basis.nrxx;
+    bool invalid = v_xc_mat.nc != nrxx || (nrxx > 0 && v_xc_mat.nr < 1);
+    std::vector<double> vxc_r(nrxx);
+    for (int ir = 0; ir < nrxx && !invalid; ++ir)
+    {
+        vxc_r[ir] = v_xc_mat(0, ir);
+        invalid = !std::isfinite(vxc_r[ir]);
+    }
+    if (world.max(invalid))
+    {
+        return {};
+    }
+    return vxc_r;
 }
 
 } // namespace ModuleDFPT

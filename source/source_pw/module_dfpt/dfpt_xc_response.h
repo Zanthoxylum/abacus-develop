@@ -24,6 +24,9 @@ class XC_First_Order
     std::vector<std::vector<double>> grho_r;          ///< Cartesian ground-state density gradient.
 };
 
+/// Check the charge FFT partition against its established PW pool.
+bool valid_xc_grid(const ModulePW::PW_Basis &basis);
+
 bool valid_xc_kernel(const XC_First_Order &xc_kernel, const ModulePW::PW_Basis &response_basis);
 
 /// Apply the kernel to a periodic complex amplitude. q_cart is in units of 2 pi / lat0.

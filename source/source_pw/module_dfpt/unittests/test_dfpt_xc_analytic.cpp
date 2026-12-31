@@ -1,7 +1,5 @@
 #include <gtest/gtest.h>
 
-#ifdef __LIBXC
-
 #include "source_pw/module_dfpt/dfpt_xc_analytic.h"
 
 #include "source_base/constants.h"
@@ -16,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -303,22 +302,23 @@ double uniform_fxc(int id)
 
 void check_uniform(
     const std::unique_ptr<XC_First_Order> &kernel,
-    const ModulePW::PW_Basis &pw,
     const std::vector<std::complex<double>> &amplitude,
     double k_rr,
     double tolerance)
 {
     ASSERT_TRUE(kernel);
+    ASSERT_TRUE(kernel->ground_basis);
+    const ModulePW::PW_Basis &pw = *kernel->ground_basis;
     std::vector<std::complex<double>> dvxc(pw.nrxx);
     ASSERT_TRUE(compute_dvxc(*kernel, pw, gamma_q, amplitude, dvxc));
     ASSERT_EQ(dvxc.size(), amplitude.size());
-    std::vector<std::complex<double>> expected = amplitude;
-    for (std::complex<double> &value : expected)
+    for (int ir = 0; ir < pw.nrxx; ++ir)
     {
-        value *= k_rr;
+        const std::complex<double> expected = k_rr * amplitude[ir];
+        const std::complex<double> difference = dvxc[ir] - expected;
+        const double rel_error = std::abs(difference) / std::abs(k_rr);
+        ASSERT_LT(rel_error, tolerance) << ir;
     }
-    const double error = max_difference(dvxc, expected);
-    EXPECT_LT(error / std::abs(k_rr), tolerance);
 }
 } // namespace
 
@@ -368,7 +368,7 @@ TEST(DFPTXcAnalytic, UniformDensityKeepsLocalGgaResponse)
     const std::unique_ptr<XC_First_Order> kernel = make_xc_kernel(pbe, gga_type, rho0, pw, {}, {});
     const double k_rr = uniform_fxc(XC_GGA_X_PBE) + uniform_fxc(XC_GGA_C_PBE);
     ASSERT_GT(std::abs(k_rr), 1.0e-3);
-    check_uniform(kernel, pw, drho_r, k_rr, 1e-10);
+    check_uniform(kernel, drho_r, k_rr, 1e-10);
 }
 
 TEST(DFPTXcAnalytic, ResponseBasisRetainsHarmonicsOutsideTheGroundStateSphere)
@@ -380,8 +380,7 @@ TEST(DFPTXcAnalytic, ResponseBasisRetainsHarmonicsOutsideTheGroundStateSphere)
     setup_fft(ground, ecut_ry);
     ModulePW::PW_Basis response;
     const bool full_pw = true;
-    const int grid_parity = 0;
-    response.setfullpw(full_pw, grid_parity);
+    response.setfullpw(full_pw);
     response.initgrids(lat0, cubic, side, side, side);
     setup_fft(response, ecut_ry);
     ASSERT_GT(response.npw, ground.npw);
@@ -427,7 +426,7 @@ TEST(DFPTXcAnalytic, ConfiguredExtParamsDifferentiateTheConfiguredFunctional)
 
     const double k_rr = uniform_fxc(XC_LDA_XC_KSDT);
     ASSERT_GT(std::abs(k_rr), 1.0e-6);
-    check_uniform(kernel, pw, drho_r, k_rr, 1e-12);
+    check_uniform(kernel, drho_r, k_rr, 1e-12);
 }
 
 TEST(DFPTXcAnalytic, SignedComponentWeightsEnterEveryKernelField)
@@ -443,7 +442,7 @@ TEST(DFPTXcAnalytic, SignedComponentWeightsEnterEveryKernelField)
     const std::vector<std::complex<double>> drho_r(pw.nrxx, 0.05);
     const double k_rr = -2.0 * uniform_fxc(XC_GGA_X_PBE) + 3.0 * uniform_fxc(XC_LDA_C_PZ);
     ASSERT_GT(std::abs(k_rr), 1.0e-6);
-    check_uniform(kernel, pw, drho_r, k_rr, 1e-12);
+    check_uniform(kernel, drho_r, k_rr, 1e-12);
 
     // Only PBE exchange contributes to the gradient terms of this mixture.
     const std::vector<double> rho_r = gaussian_rho(pw);
@@ -481,7 +480,7 @@ TEST(DFPTXcAnalytic, InvalidComponents)
 {
     ModulePW::PW_Basis pw;
     make_basis(pw);
-    const std::vector<double> rho0(pw.nrxx, rho_mean);
+    std::vector<double> rho0(pw.nrxx, rho_mean);
     const std::vector<int> mgga = {XC_LDA_X, XC_MGGA_X_TPSS};
     EXPECT_FALSE(make_xc_kernel(mgga, gga_type, rho0, pw, {}, {}));
     EXPECT_FALSE(make_xc_kernel(pbe, lda_type, rho0, pw, {}, {}));
@@ -489,10 +488,11 @@ TEST(DFPTXcAnalytic, InvalidComponents)
     const std::vector<std::vector<double>> bad_params = {{0.007, 0.007}};
     const std::vector<double> weight = {1.0};
     EXPECT_FALSE(make_xc_kernel(ksdt, lda_type, rho0, pw, bad_params, weight));
-    const std::vector<std::vector<double>> default_params = {{}, {}};
-    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, rho0, pw, default_params, weight));
-    const std::vector<double> no_density;
-    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, no_density, pw, {}, {}));
+    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, rho0, pw, {{}, {}}, weight));
+    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, {}, pw, {}, {}));
+    ++pw.startz_current;
+    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, rho0, pw, {}, {}));
+    --pw.startz_current;
+    rho0.back() = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(make_xc_kernel(pbe, gga_type, rho0, pw, {}, {}));
 }
-
-#endif // __LIBXC

@@ -13,7 +13,8 @@ namespace ModuleDFPT
 
 /// Linearize at the ground-state valence plus core density. Pass one parameter
 /// list and signed weight per functional, or two empty vectors for defaults.
-/// An unsupported component or invalid configuration returns a null kernel.
+/// Collective over the ground-state PW pool. Invalid local inputs or fields
+/// and inconsistent LDA/GGA choices return a null kernel on every rank.
 std::unique_ptr<XC_First_Order> make_xc_kernel(
     const std::vector<int> &func_id,
     int func_type,
