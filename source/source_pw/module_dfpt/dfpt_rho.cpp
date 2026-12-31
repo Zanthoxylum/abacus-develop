@@ -73,30 +73,16 @@ void DFPT_Rho::add_band_(
     const DFPT_KQ_Basis &kq,
     std::vector<std::complex<double>> &a_r)
 {
-    const int npw_kq = kq.get_npwk();
-    // k+q G index -> rho-grid ig (both bases share the FFT cell)
-    std::vector<int> kq2rho(npw_kq, -1);
-    for (int igl = 0; igl < npw_kq; ++igl)
-    {
-        kq2rho[igl] = kq.get_ig_rho(igl);
-    }
-    // periodic part u_nk(r) on the shared grid (phase-free FFT)
+    const int npwk = kq.get_npwk();
+    const bool dpsi_ok = npwk > 0 && dpsi.size() == static_cast<size_t>(npwk);
+    check_fft(*pw_wfc_, dpsi_ok, "Occupied response does not match the local k+q basis.");
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    pw_wfc_->recip2real(c_ptr, u_r.data(), ik);
-    // periodic part du_nk(r): scatter the k+q coefficients onto the
-    // rho grid and transform (same convention, so the product is
-    // consistent with the u transform)
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw, std::complex<double>(0.0, 0.0));
-    const int nd = std::min(npw_kq, static_cast<int>(dpsi.size()));
-    for (int igl = 0; igl < nd; ++igl)
-    {
-        if (kq2rho[igl] >= 0)
-        {
-            d_recip[kq2rho[igl]] = dpsi[igl];
-        }
-    }
     std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    pw_rho_->recip2real(d_recip.data(), d_r.data());
+    std::complex<double> *psi_r = u_r.data();
+    std::complex<double> *dpsi_r = d_r.data();
+    const std::complex<double> *dpsi_g = dpsi.data();
+    pw_wfc_->recip2real(c_ptr, psi_r, ik);
+    kq.recip2real(dpsi_g, dpsi_r);
     // same normalization as the GS density accumulation
     // (elecstate_pw.cpp rhoBandK: w1 = wg / omega), including the
     // spin factor 2: QE incdrhoscf uses wgt = 2 * weight / omega
@@ -176,17 +162,13 @@ void DFPT_Rho::compute_drho(
 {
     ModuleBase::TITLE("DFPT_Rho", "compute_drho");
     ModuleBase::timer::start("DFPT_Rho", "compute_drho");
-    if (pw_rho_ == nullptr || pw_wfc_ == nullptr)
-    {
-        ModuleBase::timer::end("DFPT_Rho", "compute_drho");
-        return;
-    }
-    if (nspin_ != 1)
-    {
-        ModuleBase::WARNING_QUIT("DFPT_Rho", "only nspin = 1 is supported in the design phase");
-    }
+    check_pw_grids(pw_wfc_, pw_rho_);
+    const bool nonmagnetic = nspin_ == 1;
+    check_fft(*pw_wfc_, nonmagnetic, "Only nspin = 1 is supported in the design phase.");
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc_, nk, nbands, nbasis, wg);
     const ModuleBase::Vector3<double> q_frac = data.get_qvec(q_idx);
     const ModuleBase::Vector3<double> q_cart = q_frac * recip_matrix_;
 
@@ -203,7 +185,9 @@ void DFPT_Rho::compute_drho(
             }
             const double w = wg(ik, ib);
             const std::vector<std::complex<double>> dpsi = data.get_dpsi(q_idx, ik, ib);
-            add_band_(ik, ib, w, &psi(ik, ib, 0), dpsi, kq, a_r);
+            const int first_g = 0;
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            add_band_(ik, ib, w, psi_g, dpsi, kq, a_r);
         }
     }
 

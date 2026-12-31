@@ -190,10 +190,9 @@ DFPT_Pert::BareDV DFPT_Pert::build_dv(
     ModuleBase::timer::Scope timer("DFPT_Pert", "build_dv");
     BareDV bare{};
     bare.mode = {q_idx, atom_idx, dir};
-    if (pw_rho_ == nullptr || ucell_ == nullptr || atom_idx < 0 || atom_idx >= ucell_->nat || dir < 0 || dir >= 3)
-    {
-        return bare;
-    }
+    check_pw_grids(pw_wfc_, pw_rho_);
+    const bool valid_mode = ucell_ && atom_idx >= 0 && atom_idx < ucell_->nat && dir >= 0 && dir < 3;
+    check_fft(*pw_wfc_, valid_mode, "Invalid displacement for the local potential.");
     const ModuleBase::Vector3<double> q_frac = response.get_qvec(q_idx);
     bare.q_cart = q_frac * ucell_->G;
     std::vector<std::complex<double>> dv_loc_g;
@@ -228,36 +227,38 @@ void DFPT_Pert::apply_vr(
 {
     ModuleBase::TITLE("DFPT_Pert", "apply_vr");
     ModuleBase::timer::Scope timer("DFPT_Pert", "apply_vr");
-    const bool field_ok = pw_rho_ != nullptr && v_rc.size() == static_cast<size_t>(pw_rho_->nrxx);
-    if (!field_ok || !has_psi_k(k_idx, psi) || !kq.is_valid())
-    {
-        dv_psi.clear();
-        return;
-    }
     const int nbands = psi.get_nbands();
+    // A missing provider on one rank must stop the entire FFT batch.
+    const ModulePW::PW_Basis *grid = pw_wfc_ ? pw_wfc_ : pw_rho_;
+    if (!grid)
+    {
+        ModuleBase::WARNING_QUIT("DFPT_Pert", "Missing both FFT bases.");
+    }
+    const bool same_grids = kq.on_grids(pw_wfc_, pw_rho_);
+    check_fft(*grid, same_grids, "Missing wavefunction or charge basis. Check the borrowed k+q grids.");
     const int npwk_kq = kq.get_npwk();
-    std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> d_recip(pw_rho_->npw);
-    dv_psi.assign(nbands, std::vector<std::complex<double>>(npwk_kq, std::complex<double>(0.0, 0.0)));
+    check_fft_batch(*pw_wfc_, nbands);
+    const int nrxx = pw_rho_->nrxx;
+    const bool dv_ok = nrxx >= 0 && v_rc.size() == static_cast<size_t>(nrxx);
+    const bool psi_ok = has_psi_k(k_idx, psi);
+    const bool rhs_ok = dv_ok && psi_ok;
+    check_fft(*pw_wfc_, rhs_ok, "Incompatible perturbing potential or wavefunction shape.");
+    std::vector<std::complex<double>> dvpsi_work(nrxx);
+    const std::vector<std::complex<double>> zero_band(npwk_kq);
+    dv_psi.assign(nbands, zero_band);
+    const int first_g = 0;
+    const bool add_to_rhs = false;
+    std::complex<double> *dvpsi_r = dvpsi_work.data();
     for (int iband = 0; iband < nbands; ++iband)
     {
-        pw_wfc_->recip2real(&psi(k_idx, iband, 0), u_r.data(), k_idx);
-        for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
+        const std::complex<double> *psi_g = &psi(k_idx, iband, first_g);
+        pw_wfc_->recip2real(psi_g, dvpsi_r, k_idx);
+        for (int ir = 0; ir < nrxx; ++ir)
         {
-            d_r[ir] = u_r[ir] * v_rc[ir];
+            dvpsi_r[ir] *= v_rc[ir];
         }
-        pw_rho_->real2recip(d_r.data(), d_recip.data());
-        std::vector<std::complex<double>> dpsi(npwk_kq, std::complex<double>(0.0, 0.0));
-        for (int igl = 0; igl < npwk_kq; ++igl)
-        {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                dpsi[igl] = d_recip[ig_rho];
-            }
-        }
-        dv_psi[iband] = dpsi;
+        std::complex<double> *dvpsi_g = dv_psi[iband].data();
+        kq.real2recip(dvpsi_r, dvpsi_g, add_to_rhs);
     }
 }
 
@@ -273,11 +274,7 @@ std::vector<std::vector<std::complex<double>>> DFPT_Pert::bare_dv_psi(
     std::vector<std::vector<std::complex<double>>> dv_psi;
     apply_vr(k_idx, bare.dv_loc_r, psi_g, kq, dv_psi);
     // Preserve band indices even if the local action is missing.
-    if (dv_psi.empty())
-    {
-        dv_psi.resize(nbands);
-        return dv_psi;
-    }
+    dv_psi.resize(nbands);
     std::vector<std::vector<std::complex<double>>> dv_psi_nl;
     dVnl_on_kq(bare.mode.atom, bare.mode.dir, kq, psi_g, k_idx, dv_psi_nl);
     const int npw_kq = kq.get_npwk();

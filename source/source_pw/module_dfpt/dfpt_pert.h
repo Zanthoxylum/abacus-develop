@@ -63,30 +63,16 @@ class DFPT_Pert
         int k_idx,
         const psi::Psi<std::complex<double>> &psi_g) const;
 
-    /// C5: real-space kernel of the same-atom second-order LOCAL potential
-    /// d2V_loc(r) = d^2 V_loc / d tau_{da} d tau_{db} (both displacement
-    /// dressings e^{i q.R} multiply on the SAME atom, so the cell sum
-    /// collapses to G = 2q mod integers: the kernel is nonzero only when 2q
-    /// is reciprocal, in which case every integer G survives with its own
-    /// phase and the kernel equals the plain q=0 one,
-    /// -w_da w_db Vloc(|w|) exp(i w.tau)). The caller gates on 2q reciprocal
-    /// and skips otherwise. Returned on the shared real-space grid; its
-    /// expectation value with |u(r)|^2 enters the electronic dynamical
-    /// matrix (anharmonic term).
+    /// The mixed (+q,-q) same-atom local second derivative has zero
+    /// net wavevector for every external q. Return it on the shared slab.
     void d2vloc_r(
         int atom_idx,
         int da,
         int db,
         std::vector<std::complex<double>> &dv2_r) const;
 
-    /// C5: same-atom second-order NONLOCAL potential acting on psi,
-    /// chi_n(G'') = (d^2 Vnl / d tau_{da} d tau_{db}) |psi_n> on the
-    /// q_eff-shifted basis (q_eff = q when q is itself a reciprocal vector,
-    /// otherwise 2q: the second-order potential carries wavevector 2q;
-    /// normal-conserving separable case). The terms come from the phase
-    /// derivatives of the out (q_eff-shifted) and in (k+G') projectors of
-    /// the SAME displaced atom; they reduce to zero for a uniform
-    /// translation at q=0 (acoustic consistency).
+    /// Nonlocal second derivative on the k+q_eff basis. The mixed
+    /// (+q,-q) same-atom contribution uses q_eff = 0.
     void apply_d2vnl(
         int atom_idx,
         int da,
