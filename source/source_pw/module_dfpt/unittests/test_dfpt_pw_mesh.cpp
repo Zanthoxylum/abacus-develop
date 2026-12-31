@@ -59,10 +59,17 @@ TEST_F(DFPTResponseTest, FiniteQConvergesWithAdequateBudgets)
 
 TEST_F(DFPTResponseTest, FiniteQRejectsMissingIncomingStates)
 {
+    const int npw_k = wfc_.npwk[gamma_k];
+    ASSERT_GT(npw_k, 0);
     wfc_.npwk[gamma_k] = 0;
     const DFPT_PW::ResponseResult q_status = run_finite_q();
     expect_failure(q_status, "stage=nscf leg=k q_index=1 k_index=0");
     EXPECT_TRUE(data().get_phon_freq(finite_q_idx).empty());
+
+    wfc_.npwk[gamma_k] = npw_k;
+    const DFPT_PW::ResponseResult retry_status = run_finite_q();
+    ASSERT_TRUE(retry_status.ok) << retry_status.message;
+    EXPECT_TRUE(data().get_converged(finite_q_idx, first_irrep));
 }
 
 TEST_F(DFPTResponseTest, FiniteQRejectsMissingShiftedStates)

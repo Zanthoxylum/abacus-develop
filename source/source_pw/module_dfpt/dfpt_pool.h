@@ -24,6 +24,8 @@ class DFPT_Pool
     DFPT_Pool() = default;
     explicit DFPT_Pool(const ModulePW::PW_Basis &basis);
 
+    int rank() const;
+    int size() const;
     bool any(bool failed) const;
     int max(int count) const;
     double max(double scale) const;

@@ -3,6 +3,7 @@
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_nscf.h"
+#include "dfpt_pool.h"
 #include "dfpt_validation.h"
 #include "source_basis/module_pw/pw_basis_k.h"
 
@@ -160,16 +161,28 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
     eig_kq_.assign(nk, std::vector<double>());
     const double response_threshold = data_.get_lin_conv_thr() * 0.1;
     const double threshold = std::min(1e-10, response_threshold);
-    const ModuleBase::Vector3<double> zero;
+    const ModuleBase::Vector3<double> zero_q;
     const ModuleBase::Vector3<double> q_cart = data_.get_qvec(q_idx) * ucell_->G;
+    const double zero_shift_ry = 0.0;
+    const DFPT_Pool pool(*pw_wfc_);
+    const bool single_rank = pool.size() == 1;
     for (int ik = 0; ik < nk; ++ik)
     {
-        hamilt_->set_context(zero, ik);
-        hamilt_->set_shift(0.0);
         std::vector<std::vector<std::complex<double>>> occupied;
         std::vector<double> eigenvalues;
-        const std::string k_error =
-            diagonalize_response(*hamilt_, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
+        std::string k_error;
+        // Report a missing incident basis before set_context enters the FFT checks.
+        // A local count alone cannot determine the capacity of a distributed basis.
+        if (single_rank && npw_by_k[ik] == 0)
+        {
+            k_error = "response basis cannot hold all occupied states";
+        }
+        else
+        {
+            hamilt_->set_context(zero_q, ik);
+            hamilt_->set_shift(zero_shift_ry);
+            k_error = diagonalize_response(*hamilt_, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
+        }
         if (!k_error.empty())
         {
             const std::string reason = "DFPT response failure: stage=nscf leg=k q_index=" + std::to_string(q_idx) +
@@ -187,7 +200,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
             }
         }
         hamilt_->set_context(q_cart, ik);
-        hamilt_->set_shift(0.0);
+        hamilt_->set_shift(zero_shift_ry);
         const std::string kq_error =
             diagonalize_response(*hamilt_, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
         if (!kq_error.empty())

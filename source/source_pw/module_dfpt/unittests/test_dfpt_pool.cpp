@@ -17,6 +17,10 @@ TEST(DFPTPool, AnalyticOperatorStaysLocal)
     std::complex<double> overlap = local_dot;
     local.sum(overlap);
     EXPECT_EQ(overlap, local_dot);
+    const int local_rank = local.rank();
+    const int local_size = local.size();
+    EXPECT_EQ(local_rank, 0);
+    EXPECT_EQ(local_size, 1);
     const bool failed = false;
     const bool any_failure = local.any(failed);
     EXPECT_FALSE(any_failure);
@@ -38,6 +42,10 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
     }
 #endif
     const DFPT_Pool pool(basis);
+    const int shard = pool.rank();
+    const int pool_size = pool.size();
+    EXPECT_EQ(shard, basis.poolrank);
+    EXPECT_EQ(pool_size, basis.poolnproc);
     // A three-mode field with coefficients 1-i, 2-2i, 3-3i. Ranks with
     // no modes still take part in each scalar and array reduction.
     const int modes = 3;

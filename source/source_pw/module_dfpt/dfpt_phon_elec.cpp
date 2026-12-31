@@ -4,6 +4,7 @@
 
 #include "dfpt_kq_basis.h"
 #include "dfpt_pert.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_rho.h"
 #include "source_base/parallel_reduce.h"
@@ -75,35 +76,27 @@ std::string cross_sum(
     return {};
 }
 
-/// scatter the band-ib q-carrier chi from the k+q_eff G-shell onto the rho
-/// grid and transform to real space; a carrier of the wrong shape (chi not
-/// stored for this k/band) leaves x_r zero, matching apply_d2vnl
-void scatter_chi_to_r(
-    const ModulePW::PW_Basis &pw_rho,
+/// The mixed (+q,-q) carrier always has ground-state k ordering.
+/// Check the whole batch before the first occupied band enters the FFT.
+void check_d2_chi(
+    const ModulePW::PW_Basis_K &wfc,
+    int ik,
     const std::vector<std::vector<std::complex<double>>> &chi,
-    int nbands,
-    int ib,
-    int npwk_kq,
-    const DFPT_KQ_Basis &kq,
-    std::vector<std::complex<double>> &x_r)
+    int nbands)
 {
-    std::vector<std::complex<double>> x_recip(pw_rho.npw, std::complex<double>(0.0, 0.0));
-    if (static_cast<int>(chi.size()) == nbands && static_cast<int>(chi[ib].size()) == npwk_kq)
+    const bool valid_k = ik >= 0 && ik < wfc.nks;
+    const bool has_npw = valid_k && wfc.npwk;
+    const int npw_k = has_npw ? wfc.npwk[ik] : 0;
+    bool complete = npw_k > 0 && chi.size() == static_cast<size_t>(nbands);
+    for (const std::vector<std::complex<double>> &chi_g : chi)
     {
-        for (int igl = 0; igl < npwk_kq; ++igl)
+        if (chi_g.size() != static_cast<size_t>(npw_k))
         {
-            const int ig_rho = kq.get_ig_rho(igl);
-            if (ig_rho >= 0)
-            {
-                x_recip[ig_rho] = chi[ib][igl];
-            }
+            complete = false;
+            break;
         }
-        pw_rho.recip2real(x_recip.data(), x_r.data());
     }
-    else
-    {
-        std::fill(x_r.begin(), x_r.end(), std::complex<double>(0.0, 0.0));
-    }
+    check_fft(wfc, complete, "Second-order carrier does not match the ground-state k basis.");
 }
 
 } // namespace
@@ -119,10 +112,38 @@ std::string DFPT_Phon::accumulate_electron(
 {
     ModuleBase::TITLE("DFPT_Phon", "accumulate_electron");
     ModuleBase::timer::Scope timer("DFPT_Phon", "accumulate_electron");
-    if (pert_ == nullptr || pw_rho_ == nullptr || ucell_ == nullptr)
+    if (!pert_ || !pw_rho_ || !ucell_)
     {
+#ifdef __MPI
+        // A rank with a surviving pool must join its peers' first grid check.
+        const ModulePW::PW_Basis *pert_wfc = pert_ ? pert_->get_pw_wfc() : nullptr;
+        const ModulePW::PW_Basis *pert_rho = pert_ ? pert_->get_pw_rho() : nullptr;
+        const ModulePW::PW_Basis *grids[] = {pert_wfc, pw_rho_, pert_rho};
+        for (const ModulePW::PW_Basis *grid : grids)
+        {
+            if (!grid || grid->pool_world == MPI_COMM_NULL)
+            {
+                continue;
+            }
+            const DFPT_Pool pool(*grid);
+            if (pool.size() > 1)
+            {
+                check_pw_grids(nullptr, grid);
+                break;
+            }
+        }
+#endif
         return "reason=InvalidInput missing electronic response providers";
     }
+    const ModulePW::PW_Basis_K *pw_wfc = pert_->get_pw_wfc();
+    check_pw_grids(pw_wfc, pw_rho_);
+    const bool same_grid = pw_rho_ == pert_->get_pw_rho();
+    const bool cell_ok = ucell_ && same_grid;
+    check_fft(*pw_wfc, cell_ok, "Missing cell or incompatible second-order charge grid.");
+    const int nk = psi.get_nk();
+    const int nbands = psi.get_nbands();
+    const int nbasis = psi.get_nbasis();
+    check_occ_fft(*pw_wfc, nk, nbands, nbasis, wg);
     const int nat = ucell_->nat;
     const int nat3 = 3 * nat;
     if (accum_q_ != q_idx || dynmat_accum_.nr != nat3)
@@ -134,8 +155,7 @@ std::string DFPT_Phon::accumulate_electron(
 
     // The current working solution can belong to a different displacement.
     const DpsiDisp dpsi_disp = data.get_dpsi_disp(atom_idx, dir);
-    const int nk_psi = psi.get_nk();
-    if (dpsi_disp.size() != static_cast<size_t>(nk_psi))
+    if (dpsi_disp.size() != static_cast<size_t>(nk))
     {
         return "reason=InvalidInput incomplete displacement k list";
     }
@@ -402,46 +422,40 @@ void DFPT_Phon::accum_d2_same_atom(
     }
     const int nk = psi.get_nk();
     const int nbands = psi.get_nbands();
-    // QE ground truth (dynmat_us.f90 + phq_init.f90): the mixed
-    // (+q, -q) second-order potential of the local part is
-    // -Omega tpiba^2 G_a G_b vloc(|G|) Re[rho(G) e^{-iG tau_s}]
-    // (integer G, no q), and the KB nonlocal part is the same-atom
-    // block deff[gammap*becp1 + becp1*gammap + alphap_a*alphap_b +
-    // alphap_b*alphap_a] with becp1/alphap/gammap all built from
-    // vkb_k and (k+G) factors (integer G, no q). The (+q,-q)
-    // dressings collapse to an integer-G carrier for every q, so
-    // this term is q-independent and must never be gated on 2q
-    // commensurability.
-    const ModuleBase::Vector3<double> q_eff_cart(0.0, 0.0, 0.0);
+    // The two displacements carry opposite momenta, so even at finite
+    // external q the same-atom term couples states at the same k.
+    const ModulePW::PW_Basis_K &wfc = *pert_->get_pw_wfc();
+    const ModuleBase::Vector3<double> q_eff_cart;
     std::vector<std::complex<double>> dv2_r;
     pert_->d2vloc_r(atom_idx, idir, dir, dv2_r);
-    if (static_cast<int>(dv2_r.size()) != pw_rho_->nrxx)
-    {
-        dv2_r.assign(pw_rho_->nrxx, std::complex<double>(0.0, 0.0));
-    }
-    std::vector<std::vector<std::complex<double>>> chi;
+    const int nrxx = pw_rho_->nrxx;
+    const bool slab_ok = nrxx >= 0 && dv2_r.size() == static_cast<size_t>(nrxx);
+    check_fft(wfc, slab_ok, "Second-order local potential does not match the FFT slab.");
     std::complex<double> d2sum(0.0, 0.0);
-    std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
-    std::vector<std::complex<double>> x_r(pw_rho_->nrxx);
+    std::vector<std::complex<double>> u_r(nrxx);
+    std::vector<std::complex<double>> chi_r(nrxx);
+    const int first_g = 0;
+    std::complex<double> *psi_slab = u_r.data();
+    std::complex<double> *chi_slab = chi_r.data();
     for (int ik = 0; ik < nk; ++ik)
     {
+        std::vector<std::vector<std::complex<double>>> chi;
         pert_->apply_d2vnl(atom_idx, idir, dir, q_eff_cart, psi, ik, chi);
-        // k+q_eff scatter map for this k (must match apply_d2vnl)
-        DFPT_KQ_Basis kq;
-        kq.init(pert_->get_pw_wfc(), pert_->get_pw_rho(), q_eff_cart, ik);
-        const int npwk_kq = kq.get_npwk();
+        check_d2_chi(wfc, ik, chi, nbands);
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
             {
                 continue;
             }
-            pert_->get_pw_wfc()->recip2real(&psi(ik, ib, 0), u_r.data(), ik);
-            scatter_chi_to_r(*pw_rho_, chi, nbands, ib, npwk_kq, kq, x_r);
+            const std::complex<double> *psi_g = &psi(ik, ib, first_g);
+            const std::complex<double> *chi_g = chi[ib].data();
+            wfc.recip2real(psi_g, psi_slab, ik);
+            wfc.recip2real(chi_g, chi_slab, ik);
             std::complex<double> expect(0.0, 0.0);
-            for (int ir = 0; ir < pw_rho_->nrxx; ++ir)
+            for (int ir = 0; ir < nrxx; ++ir)
             {
-                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * x_r[ir];
+                expect += std::conj(u_r[ir]) * u_r[ir] * dv2_r[ir] + std::conj(u_r[ir]) * chi_r[ir];
             }
             d2sum += wg(ik, ib) * expect / static_cast<double>(pw_rho_->nxyz);
         }

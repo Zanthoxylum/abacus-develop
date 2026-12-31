@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <complex>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -159,33 +160,40 @@ class DFPTPhonElecTest : public ::testing::Test
     }
 };
 
+TEST_F(DFPTPhonElecTest, MissingProvidersReturnBeforeAccumulation)
+{
+    const psi::Psi<std::complex<double>> psi_g = single_pw_psi();
+    const ModuleBase::matrix wg = MakeOccWeights();
+    const std::string missing = "reason=InvalidInput missing electronic response providers";
+    ModuleDFPT::DFPT_Phon phon;
+    row_error_ = phon.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
+    EXPECT_EQ(row_error_, missing);
+    phon.init(ucell_, &pw_rho_, nullptr);
+    row_error_ = phon.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
+    EXPECT_EQ(row_error_, missing);
+    phon.init(ucell_, nullptr, &pert_);
+    row_error_ = phon.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
+    EXPECT_EQ(row_error_, missing);
+    const int dyn_rows = phon.dynmat_accum().nr;
+    EXPECT_EQ(dyn_rows, 0);
+}
+
 TEST_F(DFPTPhonElecTest, EqualOccupationSubspaceRotationPreservesTheBilinear)
 {
     const int npwk = pw_wfc_.npwk[0];
-    psi::Psi<std::complex<double>> states(1, 2, npwk, npwk, true);
-    ModuleBase::matrix weights(1, 2);
+    const int npw_kq = kq_.get_npwk();
+    const unsigned pw_seed = 20260815u;
+    psi::Psi<std::complex<double>> states = dfpt_test::sample_states(pw_wfc_, npw_kq, two_bands, data_, pw_seed);
+    const int nk = 1;
+    ModuleBase::matrix weights(nk, two_bands);
     weights(0, 0) = 1.0;
     weights(0, 1) = 1.0;
-    std::vector<std::vector<std::complex<double>>> responses(2);
-    for (int band = 0; band < 2; ++band)
+    std::vector<std::vector<std::complex<double>>> responses(two_bands);
+    for (int band = 0; band < two_bands; ++band)
     {
-        for (int ig = 0; ig < npwk; ++ig)
-        {
-            const double real_argument = 0.31 * ig + band;
-            const double imaginary_argument = 0.17 * ig - band;
-            const double real_part = std::sin(real_argument);
-            const double imaginary_part = std::cos(imaginary_argument);
-            states(0, band, ig) = std::complex<double>(real_part, imaginary_part);
-        }
-        responses[band].resize(kq_.get_npwk());
-        for (int ig = 0; ig < kq_.get_npwk(); ++ig)
-        {
-            const double real_argument = 0.13 * ig + band;
-            const double imaginary_argument = 0.37 * ig - band;
-            const double real_part = std::cos(real_argument);
-            const double imaginary_part = std::sin(imaginary_argument);
-            responses[band][ig] = std::complex<double>(real_part, imaginary_part);
-        }
+        responses[band] = data_.get_dpsi(first_q, first_k, band);
+        const int npw_band = static_cast<int>(responses[band].size());
+        ASSERT_EQ(npw_band, npw_kq);
     }
     data_.set_dpsi_disp(first_atom, y_dir, {responses});
     row_error_ = phon_.accumulate_electron(first_q, first_atom, y_dir, states, weights, data_, no_core_);
@@ -200,7 +208,7 @@ TEST_F(DFPTPhonElecTest, EqualOccupationSubspaceRotationPreservesTheBilinear)
         states(0, 1, ig) = inverse_root_two * (imaginary * original(0, 0, ig) + original(0, 1, ig));
     }
     std::vector<std::vector<std::complex<double>>> rotated_dpsi = responses;
-    for (int ig = 0; ig < kq_.get_npwk(); ++ig)
+    for (int ig = 0; ig < npw_kq; ++ig)
     {
         rotated_dpsi[0][ig] = inverse_root_two * (responses[0][ig] + imaginary * responses[1][ig]);
         rotated_dpsi[1][ig] = inverse_root_two * (imaginary * responses[0][ig] + responses[1][ig]);
@@ -209,19 +217,11 @@ TEST_F(DFPTPhonElecTest, EqualOccupationSubspaceRotationPreservesTheBilinear)
     phon_.clear_elec_dyn();
     row_error_ = phon_.accumulate_electron(first_q, first_atom, y_dir, states, weights, data_, no_core_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
-    double scale = 0.0;
-    double error = 0.0;
-    for (int row = 0; row < 3; ++row)
-    {
-        for (int column = 0; column < 3; ++column)
-        {
-            scale += std::norm(reference(row, column));
-            const std::complex<double> difference = phon_.dynmat_accum()(row, column) - reference(row, column);
-            error += std::norm(difference);
-        }
-    }
-    ASSERT_GT(scale, 1.0e-12);
-    EXPECT_LT(error / scale, 1.0e-24);
+    const ModuleBase::ComplexMatrix dyn_diff = phon_.dynmat_accum() - reference;
+    const double dyn_norm2 = ModuleBase::abs2(reference);
+    ASSERT_GT(dyn_norm2, 1.0e-12);
+    const double rel_err2 = ModuleBase::abs2(dyn_diff) / dyn_norm2;
+    EXPECT_LT(rel_err2, 1.0e-24);
 }
 
 TEST_F(DFPTPhonElecTest, AccumulateElectronAnalyticContraction)
@@ -240,7 +240,6 @@ TEST_F(DFPTPhonElecTest, AccumulateElectronAnalyticContraction)
     row_error_ = phon_.accumulate_electron(first_q, first_atom, y_dir, psi, wg, data_, no_core_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
     check_pw_row(y_dir, wg, dpsi_inj);
-
     EXPECT_EQ(data_.get_dpsi(first_q, first_k, occupied), prev_dpsi);
     EXPECT_TRUE(data_.get_dpsi(first_q, first_k, unoccupied).empty());
     EXPECT_EQ(data_.get_dpsi_disp(first_atom, y_dir), saved_dpsi);
@@ -257,6 +256,15 @@ TEST_F(DFPTPhonElecTest, AccumulateElectronGenericQ)
     row_error_ = phon_.accumulate_electron(first_q, first_atom, x_dir, psi, wg, data_, no_core_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
     check_pw_row(x_dir, wg, dpsi_inj);
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(
+        {
+            std::streambuf *errors = std::cerr.rdbuf();
+            std::cout.rdbuf(errors);
+            pert_.init(ucell_, nullptr, &pw_wfc_, sf_);
+            phon_.accumulate_electron(first_q, first_atom, x_dir, psi, wg, data_, no_core_);
+        },
+        ::testing::ExitedWithCode(1), "incompatible second-order charge grid");
 }
 
 TEST_F(DFPTPhonElecTest, AccumulateElectronD2CommensurateQ)
@@ -265,7 +273,6 @@ TEST_F(DFPTPhonElecTest, AccumulateElectronD2CommensurateQ)
     const ModuleBase::Vector3<double> k_d(-0.5, 0.0, 0.0);
     const ModuleBase::Vector3<double> q_d(0.5, 0.0, 0.0);
     SetupPhon(k_d, q_d);
-
     const int npwk = pw_wfc_.npwk[0];
     psi::Psi<std::complex<double>> psi(1, 2, npwk, npwk, true);
     psi.zero_out();
@@ -283,14 +290,12 @@ TEST_F(DFPTPhonElecTest, AccumulateElectronD2CommensurateQ)
         psi(first_k, 0, ig) = ccoef[ic];
     }
     const ModuleBase::matrix wg = MakeOccWeights();
-
     const int npw_kq = kq_.get_npwk();
     ASSERT_GT(npw_kq, 0);
     const std::vector<std::complex<double>> dpsi_inj = y_response(npw_kq);
     data_.set_dpsi_disp(first_atom, y_dir, {{dpsi_inj}});
     row_error_ = phon_.accumulate_electron(first_q, first_atom, y_dir, psi, wg, data_, no_core_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
-
     for (int adir = 0; adir < 3; ++adir)
     {
         std::complex<double> expect = wg(0, 0) * analytic_cross(ccoef, gcart, dpsi_inj, adir);
@@ -334,11 +339,9 @@ TEST_F(DFPTPhonElecTest, NlccDirectTermsFillSemantics)
 {
     dfpt_test::make_nlcc_two_atom_cell(ucell_);
     SetupPhon(k_d_, q_d_);
-
     ModuleDFPT::DFPT_Rho rho;
     rho.init({1, pw_rho_.nrxx, &pw_rho_, &pw_wfc_, ucell_.G, std::string("rho_plain"), 0.4, 1.0, 8});
     phon_.set_rho(&rho);
-
     const int nrxx = pw_rho_.nrxx;
     // Distinct complex XC fields for each displacement.
     std::vector<std::vector<std::complex<double>>> table(6);
@@ -398,7 +401,6 @@ TEST_F(DFPTPhonElecTest, NlccDirectTermsFillSemantics)
 TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)
 {
     constexpr int nk = 2;
-    const int nbands = 2;
     const int occupied = 0;
     const int first_g = 0;
     const int second_k = 1;
@@ -413,11 +415,11 @@ TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)
     wfc_basis.collect_local_pw();
     pert_.init(ucell_, &pw_rho_, &wfc_basis, sf_);
     const int nspin = 1;
-    data_.init(&qlist_, nk, nbands, wfc_basis.npwk_max, pw_rho_.nrxx, nspin, ucell_.nat, nullptr);
+    data_.init(&qlist_, nk, two_bands, wfc_basis.npwk_max, pw_rho_.nrxx, nspin, ucell_.nat, nullptr);
     psi::Psi<std::complex<double>> psi_g;
-    psi_g.resize(nk, nbands, wfc_basis.npwk_max);
+    psi_g.resize(nk, two_bands, wfc_basis.npwk_max);
     psi_g.zero_out();
-    ModuleBase::matrix wg(nk, nbands);
+    ModuleBase::matrix wg(nk, two_bands);
     wg.zero_out();
     std::vector<std::vector<std::vector<std::complex<double>>>> dpsi_disp(nk);
     for (int ik = 0; ik < nk; ++ik)

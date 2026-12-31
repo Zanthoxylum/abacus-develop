@@ -26,6 +26,24 @@ DFPT_Pool::DFPT_Pool(const ModulePW::PW_Basis &basis)
 #endif
 }
 
+int DFPT_Pool::rank() const
+{
+#ifdef __MPI
+    return pool_.rank();
+#else
+    return 0;
+#endif
+}
+
+int DFPT_Pool::size() const
+{
+#ifdef __MPI
+    return pool_.size();
+#else
+    return 1;
+#endif
+}
+
 bool DFPT_Pool::any(bool failed) const
 {
     const int failure = failed ? 1 : 0;

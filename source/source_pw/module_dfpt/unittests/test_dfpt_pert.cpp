@@ -2,6 +2,7 @@
 #include "gtest/gtest.h"
 #include <cmath>
 #include <complex>
+#include <iostream>
 #include <vector>
 
 // serial unit test of the first-order perturbation potential (C1).
@@ -239,6 +240,58 @@ TEST_F(DFPTPertSerialTest, DVlocDtauMatchesFiniteDifference)
     }
 }
 
+TEST_F(DFPTPertSerialTest, RejectsTruncatedPotentialBeforeTransform)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    const int ik = 0;
+    const int nk = 1;
+    const int nbands = 1;
+    const bool k_first = true;
+    const int npw_k = pw_wfc_.npwk[ik];
+    const psi::Psi<std::complex<double>> psi_k(nk, nbands, npw_k, npw_k, k_first);
+    ASSERT_GT(pw_rho_.nrxx, 1);
+    const int short_slab = pw_rho_.nrxx - 1;
+    const std::vector<std::complex<double>> dv_r(short_slab);
+    ModuleDFPT::DFPT_KQ_Basis kq;
+    kq.init(&pw_wfc_, &pw_rho_, q_cart_, ik);
+    std::vector<std::vector<std::complex<double>>> dvpsi_g;
+    EXPECT_EXIT(
+        {
+            std::streambuf *errors = std::cerr.rdbuf();
+            std::cout.rdbuf(errors);
+            pert_.apply_vr(ik, dv_r, psi_k, kq, dvpsi_g);
+        },
+        ::testing::ExitedWithCode(1), "Incompatible perturbing potential or wavefunction shape");
+}
+
+TEST_F(DFPTPertSerialTest, RejectsMissingGridBeforePreparingOrApplyingDisplacement)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    const int iq = 0;
+    const int ik = 0;
+    const int atom = 0;
+    const int x_dir = 0;
+    const ModuleDFPT::DFPT_Pert::BareDV bare = pert_.build_dv(iq, atom, x_dir, data_);
+    ModuleDFPT::DFPT_KQ_Basis kq;
+    kq.init(&pw_wfc_, &pw_rho_, q_cart_, ik);
+    const psi::Psi<std::complex<double>> psi_k;
+    pert_.init(ucell_, nullptr, &pw_wfc_, sf_);
+    EXPECT_EXIT(
+        {
+            std::streambuf *errors = std::cerr.rdbuf();
+            std::cout.rdbuf(errors);
+            pert_.build_dv(iq, atom, x_dir, data_);
+        },
+        ::testing::ExitedWithCode(1), "Missing wavefunction or charge basis");
+    EXPECT_EXIT(
+        {
+            std::streambuf *errors = std::cerr.rdbuf();
+            std::cout.rdbuf(errors);
+            pert_.bare_dv_psi(bare, kq, ik, psi_k);
+        },
+        ::testing::ExitedWithCode(1), "Missing wavefunction or charge basis");
+}
+
 TEST_F(DFPTPertSerialTest, RejectsIncomingKOutsideTheWavefunctionBasis)
 {
     const int iq = 0;
@@ -254,9 +307,14 @@ TEST_F(DFPTPertSerialTest, RejectsIncomingKOutsideTheWavefunctionBasis)
     const ModuleDFPT::DFPT_Pert::BareDV bare = pert_.build_dv(iq, atom, x_dir, data_);
     ModuleDFPT::DFPT_KQ_Basis kq;
     kq.init(&pw_wfc_, &pw_rho_, q_cart_, first_k);
-    const std::vector<std::vector<std::complex<double>>> dv_psi = pert_.bare_dv_psi(bare, kq, extra_k, psi_k);
-    ASSERT_EQ(dv_psi.size(), nbands);
-    EXPECT_TRUE(dv_psi.front().empty());
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(
+        {
+            std::streambuf *errors = std::cerr.rdbuf();
+            std::cout.rdbuf(errors);
+            pert_.bare_dv_psi(bare, kq, extra_k, psi_k);
+        },
+        ::testing::ExitedWithCode(1), "Incompatible perturbing potential or wavefunction shape");
 }
 
 TEST_F(DFPTPertSerialTest, BareActionMatchesAnalyticConvolutionWithoutChangingResponses)
