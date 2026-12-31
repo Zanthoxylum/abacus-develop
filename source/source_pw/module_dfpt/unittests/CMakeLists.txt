@@ -75,6 +75,8 @@ if(ENABLE_MPI)
   set(dfpt_mpi_main ../../../source_base/test/mpi_test_main.cpp)
   dfpt_test_objects(dfpt_ut_serial_data ${data_sources} test_dfpt_mocks.cpp)
   dfpt_test_objects(dfpt_ut_serial_kq ../dfpt_kq_basis.cpp)
+  dfpt_test_objects(dfpt_ut_serial_pool ../dfpt_pool.cpp)
+  set(serial_pool dfpt_ut_serial_pool)
   dfpt_test_objects(dfpt_ut_config_data ${data_sources} ../dfpt_validation.cpp
                     test_dfpt_stru_fixture.cpp)
   set_property(
@@ -102,6 +104,7 @@ else()
   dfpt_test_objects(dfpt_ut_data ${data_sources})
   dfpt_test_objects(dfpt_ut_driver ${driver_sources})
   dfpt_test_objects(dfpt_ut_stru_fixture test_dfpt_stru_fixture.cpp)
+  set(serial_pool dfpt_ut_config_pool)
   set(serial_data dfpt_ut_data dfpt_ut_config_mocks dfpt_ut_fixture)
   set(serial_basis ${serial_data} dfpt_ut_config_kq)
   set(config_data dfpt_ut_data dfpt_ut_validation dfpt_ut_stru_fixture)
@@ -129,7 +132,12 @@ addtest(
 
 addtest(
   TARGET MODULE_DFPT_phon_serial
-  LIBS dfpt_ut_phon dfpt_ut_validation dfpt_ut_rho dfpt_ut_pert ${serial_basis}
+  LIBS dfpt_ut_phon
+       dfpt_ut_validation
+       ${serial_pool}
+       dfpt_ut_rho
+       dfpt_ut_pert
+       ${serial_basis}
        ${fft_libs}
   SOURCES test_dfpt_phon_ewald.cpp test_dfpt_nscf.cpp test_dfpt_phon_elec.cpp
           test_dfpt_phon_asr.cpp test_dfpt_phon_asr_tensor.cpp
@@ -160,8 +168,8 @@ endif()
 
 addtest(
   TARGET MODULE_DFPT_response_serial
-  LIBS ${serial_driver_libs} ${serial_kernels} ${serial_basis} ${core_libs}
-       planewave_serial
+  LIBS ${serial_driver_libs} ${serial_pool} ${serial_kernels} ${serial_basis}
+       ${core_libs} planewave_serial
   SOURCES test_dfpt_response_fixture.cpp test_dfpt_pw.cpp
           test_dfpt_pw_solve.cpp test_dfpt_pw_mesh.cpp test_dfpt_pw_q0.cpp
           ${serial_driver_sources})
@@ -178,7 +186,7 @@ set(config_libs dfpt_ut_config_mocks ${core_libs})
 addtest(
   TARGET MODULE_DFPT_pw_data_test
   KEEP_FEATURE_DEFINITIONS __MPI
-  LIBS ${config_data} ${config_libs}
+  LIBS ${config_data} dfpt_ut_config_pool ${config_libs}
   SOURCES test_dfpt_pw_data.cpp test_dfpt_validation.cpp)
 
 addtest(
@@ -202,6 +210,11 @@ addtest(
 addtest(
   TARGET MODULE_DFPT_pw_run_test
   KEEP_FEATURE_DEFINITIONS __MPI
-  LIBS ${config_driver_libs} ${config_data} dfpt_ut_config_kq
-       dfpt_ut_config_stern ${config_libs} planewave
+  LIBS ${config_driver_libs}
+       ${config_data}
+       dfpt_ut_config_kq
+       dfpt_ut_config_stern
+       dfpt_ut_config_pool
+       ${config_libs}
+       planewave
   SOURCES test_dfpt_pw_run.cpp ${config_driver_sources})

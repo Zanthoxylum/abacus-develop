@@ -26,6 +26,32 @@ DFPT_Pool::DFPT_Pool(const ModulePW::PW_Basis &basis)
 #endif
 }
 
+int DFPT_Pool::rank() const
+{
+#ifdef __MPI
+    return pool_.rank();
+#else
+    return 0;
+#endif
+}
+
+int DFPT_Pool::size() const
+{
+#ifdef __MPI
+    return pool_.size();
+#else
+    return 1;
+#endif
+}
+
+int DFPT_Pool::first_rank(bool failed) const
+{
+    const int ranks = size();
+    const int candidate = failed ? -rank() : -ranks;
+    const int first = -max(candidate);
+    return first == ranks ? -1 : first;
+}
+
 bool DFPT_Pool::any(bool failed) const
 {
     const int failure = failed ? 1 : 0;
@@ -52,6 +78,19 @@ double DFPT_Pool::max(double scale) const
     }
 #endif
     return scale;
+}
+
+void DFPT_Pool::sum(int *counts, int count) const
+{
+#ifdef __MPI
+    if (pool_.size() > 1)
+    {
+        pool_.sum(counts, count);
+    }
+#else
+    (void)counts;
+    (void)count;
+#endif
 }
 
 void DFPT_Pool::sum(double *coeffs, int count) const

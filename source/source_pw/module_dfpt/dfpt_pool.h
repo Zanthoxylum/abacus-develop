@@ -24,6 +24,10 @@ class DFPT_Pool
     DFPT_Pool() = default;
     explicit DFPT_Pool(const ModulePW::PW_Basis &basis);
 
+    int rank() const;
+    int size() const;
+    /// Lowest failing pool rank, or -1 on success.
+    int first_rank(bool failed) const;
     bool any(bool failed) const;
     int max(int count) const;
     double max(double scale) const;
@@ -34,6 +38,7 @@ class DFPT_Pool
     /// The operator checks replicated dimensions before its first reduction.
     /// All ranks supply the same number of coefficients in the same order.
     /// A nonzero count requires a valid buffer. Counts are nonnegative.
+    void sum(int *counts, int count) const;
     void sum(double *coeffs, int count) const;
     void sum(std::vector<std::complex<double>> &overlaps) const;
 

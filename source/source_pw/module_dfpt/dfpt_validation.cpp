@@ -1,5 +1,7 @@
 #include "dfpt_validation.h"
 
+#include "dfpt_pool.h"
+#include "dfpt_pw_data.h"
 #include "source_base/tool_quit.h"
 
 #include <algorithm>
@@ -9,6 +11,211 @@
 
 namespace ModuleDFPT
 {
+
+namespace
+{
+enum BandFault
+{
+    paired,
+    bad_weights,
+    no_bare,
+    no_screen,
+    no_displacement,
+    non_finite,
+    no_projector
+};
+
+BandFault weight_fault(const ModuleBase::matrix &wg, int ik, int ib)
+{
+    if (!wg.c || ik < 0 || ik >= wg.nr || ib >= wg.nc)
+    {
+        return bad_weights;
+    }
+    return std::isfinite(wg(ik, ib)) ? paired : non_finite;
+}
+
+bool finite_pair(
+    const std::vector<std::complex<double>> &bare_g, const std::vector<std::complex<double>> &partner_g, bool screening)
+{
+    for (std::size_t ig = 0; ig < bare_g.size(); ++ig)
+    {
+        // The screened RHS can overflow even when both contributions are finite.
+        if (screening)
+        {
+            const std::complex<double> rhs = bare_g[ig] + partner_g[ig];
+            if (!std::isfinite(rhs.real()) || !std::isfinite(rhs.imag()))
+            {
+                return false;
+            }
+        }
+        else if (!std::isfinite(bare_g[ig].real()) || !std::isfinite(bare_g[ig].imag()) ||
+                 !std::isfinite(partner_g[ig].real()) || !std::isfinite(partner_g[ig].imag()))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Resolve ties by pool rank only after selecting the first failed band.
+BandFailure band_failure(
+    const DFPT_Pool &pool,
+    int first_band,
+    int local_band,
+    BandFault fault,
+    int nbands)
+{
+    if (first_band == nbands)
+    {
+        return {nbands, nullptr, -1};
+    }
+    const bool failed_here = local_band == first_band;
+    const int rank = pool.first_rank(failed_here);
+    const int local_cause = pool.rank() == rank ? fault : paired;
+    const int cause = pool.max(local_cause);
+    const char *reasons[] = {nullptr, "InvalidInput missing occupation weights",
+        "InvalidInput missing or malformed bare perturbation", "InvalidInput missing response leg",
+        "InvalidInput missing or malformed displacement response", "NonFinite response band",
+        "InvalidInput missing occupied states"};
+    return {first_band, reasons[cause], rank};
+}
+
+// A solved k point and the stored displacement both use the same occupied
+// bands. The projector must agree before any rank can skip a k point.
+BandFailure check_mask(
+    const DFPT_Pool &pool,
+    const ModuleBase::matrix &wg,
+    int ik,
+    int nbands,
+    int local_band,
+    BandFault fault)
+{
+    const int ranks = pool.size();
+    int first_band = local_band;
+    if (ranks > 1)
+    {
+        // A single reduction checks the mask and reports any local error.
+        const int ncounts = nbands + 1;
+        std::vector<int> occ_ranks(ncounts);
+        for (int ib = 0; ib < local_band; ++ib)
+        {
+            occ_ranks[ib] = dfpt_band_occupied(wg, ik, ib);
+        }
+        occ_ranks.back() = fault != paired;
+        int *counts = occ_ranks.data();
+        pool.sum(counts, ncounts);
+        first_band = nbands;
+        if (occ_ranks.back() != 0)
+        {
+            const int bands_left = nbands - local_band;
+            first_band -= pool.max(bands_left);
+        }
+        // Only the prefix before the first faulty band was valid on every rank.
+        for (int ib = 0; ib < first_band; ++ib)
+        {
+            if (occ_ranks[ib] != 0 && occ_ranks[ib] != ranks)
+            {
+                const bool occupied = dfpt_band_occupied(wg, ik, ib);
+                const int root_occ = pool.rank() == 0 && occupied;
+                const bool differs = occupied != pool.max(root_occ);
+                const int rank = pool.first_rank(differs);
+                return {ib, "InvalidInput inconsistent occupied bands", rank};
+            }
+        }
+    }
+    return band_failure(pool, first_band, local_band, fault, nbands);
+}
+} // namespace
+
+BandFailure check_projector(
+    const DFPT_Pool &pool,
+    const ModuleBase::matrix &wg,
+    int ik,
+    int nbands,
+    int projectors)
+{
+    int occupied = 0;
+    for (int ib = 0; ib < nbands; ++ib)
+    {
+        const BandFault fault = weight_fault(wg, ik, ib);
+        if (fault != paired)
+        {
+            return check_mask(pool, wg, ik, nbands, ib, fault);
+        }
+        if (dfpt_band_occupied(wg, ik, ib))
+        {
+            if (ib >= projectors)
+            {
+                return check_mask(pool, wg, ik, nbands, ib, no_projector);
+            }
+            occupied = ib + 1;
+        }
+    }
+    if (nbands > 0 && projectors != occupied)
+    {
+        const int last_band = nbands - 1;
+        const int mismatch = std::min(occupied, last_band);
+        return check_mask(pool, wg, ik, nbands, mismatch, no_projector);
+    }
+    return check_mask(pool, wg, ik, nbands, nbands, paired);
+}
+
+BandFailure check_dv_pair(
+    const DFPT_Pool &pool,
+    const ModuleBase::matrix &wg,
+    int ik,
+    int nbands,
+    const std::vector<std::vector<std::complex<double>>> &bare_g,
+    const std::vector<std::vector<std::complex<double>>> &partner_g,
+    BandPartner partner,
+    int npw_kq)
+{
+    const bool screening = partner == BandPartner::screening;
+    const int partners = static_cast<int>(partner_g.size());
+    BandFault fault = paired;
+    int ib = 0;
+    for (; ib < nbands; ++ib)
+    {
+        fault = weight_fault(wg, ik, ib);
+        if (fault != paired)
+        {
+            break;
+        }
+        if (screening && (ib >= partners || partners > nbands))
+        {
+            fault = no_screen;
+            break;
+        }
+        if (!dfpt_band_occupied(wg, ik, ib))
+        {
+            continue;
+        }
+        if (npw_kq <= 0 || !has_pw_band(bare_g, ib, npw_kq))
+        {
+            fault = no_bare;
+            break;
+        }
+        if (!has_pw_band(partner_g, ib, npw_kq))
+        {
+            fault = screening ? no_screen : no_displacement;
+            break;
+        }
+        if (!finite_pair(bare_g[ib], partner_g[ib], screening))
+        {
+            fault = non_finite;
+            break;
+        }
+    }
+
+    if (!screening)
+    {
+        return check_mask(pool, wg, ik, nbands, ib, fault);
+    }
+    // The projector already checked the mask before entering the screened solve.
+    const int bands_left = nbands - ib;
+    const int first_band = nbands - pool.max(bands_left);
+    return band_failure(pool, first_band, ib, fault, nbands);
+}
 
 void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional, bool ibz_requested)
 {

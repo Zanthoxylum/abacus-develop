@@ -2,7 +2,9 @@
 #include "dfpt_pw_impl.h"
 
 #include "dfpt_convergence.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
+#include "dfpt_validation.h"
 #include "dfpt_xc_response.h"
 #include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
@@ -108,7 +110,16 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_disp_k(
     const bool debug_solve = getenv("DFPT_DEBUG") != nullptr;
     const DFPT_KQ_Basis &kq = hamilt_->basis();
     std::vector<std::vector<std::complex<double>>> dv_psi = pert_.bare_dv_psi(bare, kq, ik, gs_psi_);
-    const bool induced_ok = static_cast<int>(induced_g.size()) == nbands;
+    const DFPT_Pool pool(*pw_rho_);
+    const int npw_kq = hamilt_->dimension();
+    const BandFailure failed = check_dv_pair(pool, wg_, ik, nbands, dv_psi, induced_g, BandPartner::screening, npw_kq);
+    if (failed.reason)
+    {
+        const std::string context = response_context("displacement_inner", ik, failed.ib, bare.mode);
+        const std::string message = "DFPT response failure: " + context + " reason=" + failed.reason +
+                                    " pool_rank=" + std::to_string(failed.rank);
+        return ResponseResult::failure(message);
+    }
     for (int ib = 0; ib < nbands; ++ib)
     {
         if (!dfpt_band_occupied(wg_, ik, ib))
@@ -116,14 +127,6 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_disp_k(
             continue;
         }
         std::vector<std::complex<double>> &rhs_g = dv_psi[ib];
-        const bool same_npw = induced_ok && rhs_g.size() == induced_g[ib].size();
-        if (rhs_g.empty() || !same_npw)
-        {
-            const std::string context = response_context("displacement_inner", ik, ib, bare.mode);
-            const std::string message =
-                "DFPT response failure: " + context + " reason=InvalidInput missing response leg";
-            return ResponseResult::failure(message);
-        }
         for (size_t ig = 0; ig < rhs_g.size(); ++ig)
         {
             rhs_g[ig] = -(rhs_g[ig] + induced_g[ib][ig]);

@@ -433,7 +433,7 @@ TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)
     }
     // Working slots from another column cannot replace a missing displacement.
     row_error_ = phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
-    EXPECT_THAT(row_error_, testing::HasSubstr("k list"));
+    EXPECT_EQ(row_error_, "reason=InvalidInput incomplete displacement k list pool_rank=0");
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     row_error_ = phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
     ASSERT_TRUE(row_error_.empty()) << row_error_;
@@ -441,12 +441,12 @@ TEST_F(DFPTPhonElecTest, RequiresOnlyOccupiedResponsesAtEveryK)
     dpsi_disp[second_k][occupied].pop_back();
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     row_error_ = phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
-    EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0"));
+    EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0 reason=InvalidInput"));
     EXPECT_EQ(data_.get_dpsi(first_q, second_k, occupied), prev_dpsi);
     dpsi_disp[second_k].clear();
     data_.set_dpsi_disp(first_atom, x_dir, dpsi_disp);
     row_error_ = phon_.accumulate_electron(first_q, first_atom, x_dir, psi_g, wg, data_, no_core_);
-    EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0"));
+    EXPECT_THAT(row_error_, testing::HasSubstr("k_index=1 band_index=0 reason=InvalidInput"));
     EXPECT_EQ(data_.get_dpsi(first_q, second_k, occupied), prev_dpsi);
 }
 

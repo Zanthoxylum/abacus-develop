@@ -6,10 +6,12 @@
 #include "dfpt_metal.h"
 #include "dfpt_pert.h"
 #include "dfpt_phon.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
 #include "dfpt_rho.h"
 #include "dfpt_stern.h"
+#include "dfpt_validation.h"
 #include "source_base/constants.h"
 #include "source_base/global_function.h"
 #include "source_base/timer.h"
@@ -55,12 +57,16 @@ std::string DFPT_PW::Impl::response_context(
 
 DFPT_PW::ResponseResult DFPT_PW::Impl::require_projector(int q_idx, int ik) const
 {
-    const int required = occupied_band_count(ik);
-    if (required > 0 && (ik >= static_cast<int>(occ_kq_.size()) || static_cast<int>(occ_kq_[ik].size()) != required))
+    const DFPT_Pool pool(*pw_rho_);
+    const int nbands = gs_psi_.get_nbands();
+    const bool has_k = ik >= 0 && ik < static_cast<int>(occ_kq_.size());
+    const int projectors = has_k ? static_cast<int>(occ_kq_[ik].size()) : 0;
+    const BandFailure failed = check_projector(pool, wg_, ik, nbands, projectors);
+    if (failed.reason)
     {
         std::ostringstream message;
         message << "DFPT response failure: stage=projector q_index=" << q_idx << " k_index=" << ik
-                << " reason=InvalidInput missing occupied states";
+                << " band_index=" << failed.ib << " reason=" << failed.reason << " pool_rank=" << failed.rank;
         const std::string reason = message.str();
         return ResponseResult::failure(reason);
     }

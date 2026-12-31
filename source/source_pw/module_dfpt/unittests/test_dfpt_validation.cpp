@@ -1,3 +1,4 @@
+#include "source_pw/module_dfpt/dfpt_pool.h"
 #include "source_pw/module_dfpt/dfpt_validation.h"
 
 #include "gtest/gtest.h"
@@ -220,4 +221,47 @@ TEST(DFPTValidation, JointSpectrumUsesOnlyComputedEmptyBands)
     EXPECT_TRUE(ModuleDFPT::response_spectrum_error(spectra, 1).empty());
     const std::vector<std::vector<double>> short_spectrum = {{-1.0}};
     EXPECT_NE(ModuleDFPT::response_spectrum_error(short_spectrum, 2).find("fewer states"), std::string::npos);
+}
+
+TEST(DFPTValidation, OccupiedPairs)
+{
+    using ModuleDFPT::BandFailure;
+    using ModuleDFPT::BandPartner;
+    using ModuleDFPT::check_dv_pair;
+    const ModuleDFPT::DFPT_Pool local;
+    const int ik = 0;
+    const int nbands = 2;
+    const int npw_kq = 1;
+    const int nk = 1;
+    ModuleBase::matrix wg(nk, nbands);
+    wg(ik, 0) = 1.0;
+    wg(ik, 1) = 0.0;
+    const int no_states = 0;
+    const BandFailure projector = ModuleDFPT::check_projector(local, wg, ik, nbands, no_states);
+    EXPECT_EQ(projector.ib, 0);
+    EXPECT_STREQ(projector.reason, "InvalidInput missing occupied states");
+    wg(ik, 0) = 0.0;
+    const BandFailure empty_k = ModuleDFPT::check_projector(local, wg, ik, nbands, no_states);
+    EXPECT_EQ(empty_k.reason, nullptr);
+    wg(ik, 0) = 1.0;
+    const std::vector<std::complex<double>> wave_g(npw_kq);
+    std::vector<std::vector<std::complex<double>>> bare_g(nbands, wave_g);
+    std::vector<std::vector<std::complex<double>>> dpsi_g{wave_g};
+    const BandPartner displacement = BandPartner::displacement;
+    const BandFailure valid = check_dv_pair(local, wg, ik, nbands, bare_g, dpsi_g, displacement, npw_kq);
+    EXPECT_EQ(valid.reason, nullptr);
+    wg(ik, 1) = std::numeric_limits<double>::quiet_NaN();
+    const BandFailure weight = check_dv_pair(local, wg, ik, nbands, bare_g, dpsi_g, displacement, npw_kq);
+    EXPECT_EQ(weight.ib, 1);
+    EXPECT_STREQ(weight.reason, "NonFinite response band");
+    wg(ik, 1) = 1.0;
+    const BandPartner screening = BandPartner::screening;
+    const BandFailure short_batch = check_dv_pair(local, wg, ik, nbands, bare_g, dpsi_g, screening, npw_kq);
+    EXPECT_EQ(short_batch.ib, 1);
+    EXPECT_STREQ(short_batch.reason, "InvalidInput missing response leg");
+    bare_g.clear();
+    const BandFailure missing = check_dv_pair(local, wg, ik, nbands, bare_g, dpsi_g, displacement, npw_kq);
+    EXPECT_EQ(missing.ib, 0);
+    EXPECT_EQ(missing.rank, 0);
+    EXPECT_STREQ(missing.reason, "InvalidInput missing or malformed bare perturbation");
 }

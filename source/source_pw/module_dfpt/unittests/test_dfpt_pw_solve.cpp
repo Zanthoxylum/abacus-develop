@@ -1,8 +1,10 @@
 #include "dfpt_test_tool.h"
 #include "source_base/constants.h"
+#include "source_cell/atom_spec.h"
 #include "source_pw/module_dfpt/dfpt_pw_impl.h"
 
 #include <iostream>
+#include <limits>
 
 namespace ModuleDFPT
 {
@@ -69,6 +71,22 @@ TEST_F(DFPTResponseTest, DisplacementRejectsInnerFailureEvenWithALooseOuterThres
     EXPECT_EQ(data().get_dpsi(gamma_q, first_k, occupied), prev_dpsi);
     EXPECT_TRUE(data().get_dpsi_disp(0, 0).empty());
     EXPECT_TRUE(data().get_vsc_r(0, 0).empty());
+}
+
+TEST_F(DFPTResponseTest, BareBandRetry)
+{
+    const int atom = 0;
+    const int x_dir = 0;
+    const double valence_charge = cell_.atoms[atom].ncpp.zv;
+    cell_.atoms[atom].ncpp.zv = std::numeric_limits<double>::quiet_NaN();
+    const DFPT_PW::ResponseResult failed = impl().solve_displacement(gamma_q, atom, x_dir);
+    expect_failure(failed, "k_index=0 band_index=0 atom=1 reason=NonFinite response band pool_rank=0");
+    EXPECT_TRUE(data().get_dpsi(gamma_q, first_k, occupied).empty());
+    EXPECT_TRUE(data().get_dpsi_disp(atom, x_dir).empty());
+    cell_.atoms[atom].ncpp.zv = valence_charge;
+    const DFPT_PW::ResponseResult retry = impl().solve_displacement(gamma_q, atom, x_dir);
+    ASSERT_TRUE(retry.ok) << retry.message;
+    EXPECT_FALSE(data().get_dpsi_disp(atom, x_dir).empty());
 }
 
 TEST_F(DFPTResponseTest, DisplacementRejectsOuterBudgetExhaustion)

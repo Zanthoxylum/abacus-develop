@@ -4,8 +4,10 @@
 
 #include "dfpt_kq_basis.h"
 #include "dfpt_pert.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_rho.h"
+#include "dfpt_validation.h"
 #include "source_base/parallel_reduce.h"
 #include "source_estate/module_charge/chg_tools.h"
 
@@ -29,6 +31,7 @@ using DpsiDisp = std::vector<std::vector<std::vector<std::complex<double>>>>;
 /// bare-potential cross sum X_ba = sum_kn wg <dpsi^b | dV^a_ext | psi>;
 /// dV^a_ext must have been built (build_dv) before this call
 std::string cross_sum(
+    const DFPT_Pool &pool,
     const DFPT_Pert &pert,
     const DFPT_Pert::BareDV &bare,
     const DpsiDisp &dpsi_disp,
@@ -49,6 +52,15 @@ std::string cross_sum(
     {
         kq.init(wfc, rho, bare.q_cart, ik);
         const std::vector<std::vector<std::complex<double>>> dv_psi = pert.bare_dv_psi(bare, kq, ik, psi_g);
+        // The bare action is built on the local k+q basis and keeps all band indices.
+        const int npw_kq = kq.get_npwk();
+        const BandFailure failed =
+            check_dv_pair(pool, wg, ik, nbands, dv_psi, dpsi_disp[ik], BandPartner::displacement, npw_kq);
+        if (failed.reason)
+        {
+            return "k_index=" + std::to_string(ik) + " band_index=" + std::to_string(failed.ib) +
+                   " reason=" + failed.reason + " pool_rank=" + std::to_string(failed.rank);
+        }
         for (int ib = 0; ib < nbands; ++ib)
         {
             if (!dfpt_band_occupied(wg, ik, ib))
@@ -56,13 +68,6 @@ std::string cross_sum(
                 continue;
             }
             const std::vector<std::complex<double>> &bare_rhs = dv_psi[ib];
-            const int npw_kq = static_cast<int>(bare_rhs.size());
-            if (bare_rhs.empty() || !has_pw_band(dpsi_disp[ik], ib, npw_kq))
-            {
-                const char *missing = bare_rhs.empty() ? "bare perturbation" : "displacement response";
-                return "k_index=" + std::to_string(ik) + " band_index=" + std::to_string(ib) +
-                       " reason=InvalidInput missing or malformed " + missing;
-            }
             const std::vector<std::complex<double>> &dpsi_g = dpsi_disp[ik][ib];
             std::complex<double> overlap(0.0, 0.0);
             for (int ig = 0; ig < npw_kq; ++ig)
@@ -134,10 +139,13 @@ std::string DFPT_Phon::accumulate_electron(
 
     // The current working solution can belong to a different displacement.
     const DpsiDisp dpsi_disp = data.get_dpsi_disp(atom_idx, dir);
-    const int nk_psi = psi.get_nk();
-    if (dpsi_disp.size() != static_cast<size_t>(nk_psi))
+    const DFPT_Pool pool(*pw_rho_);
+    const int nk = psi.get_nk();
+    const bool bad_k_list = dpsi_disp.size() != static_cast<size_t>(nk);
+    const int bad_rank = pool.first_rank(bad_k_list);
+    if (bad_rank >= 0)
     {
-        return "reason=InvalidInput incomplete displacement k list";
+        return "reason=InvalidInput incomplete displacement k list pool_rank=" + std::to_string(bad_rank);
     }
 
     for (int iat = 0; iat < nat; ++iat)
@@ -154,7 +162,7 @@ std::string DFPT_Phon::accumulate_electron(
             // external perturbation appears here
             const DFPT_Pert::BareDV bare = pert_->build_dv(q_idx, iat, idir, data);
             std::complex<double> cross(0.0, 0.0);
-            const std::string row_error = cross_sum(*pert_, bare, dpsi_disp, psi, wg, cross);
+            const std::string row_error = cross_sum(pool, *pert_, bare, dpsi_disp, psi, wg, cross);
             if (!row_error.empty())
             {
                 return row_error;

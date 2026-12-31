@@ -4,11 +4,48 @@
 #include "source_base/matrix.h"
 #include "source_base/vector3.h"
 
+#include <complex>
 #include <string>
 #include <vector>
 
 namespace ModuleDFPT
 {
+
+class DFPT_Pool;
+
+enum class BandPartner
+{
+    screening,
+    displacement
+};
+
+struct BandFailure
+{
+    int ib;
+    const char *reason;
+    int rank;
+};
+
+/// Agree on the occupied subspace before a rank can skip a k point.
+BandFailure check_projector(
+    const DFPT_Pool &pool,
+    const ModuleBase::matrix &wg,
+    int ik,
+    int nbands,
+    int projectors);
+
+/// Check occupied response pairs before any rank consumes the first band of this k point.
+/// Screened solves enter after check_projector. Displacements check their own mask.
+/// The band count is replicated. The k+q plane-wave count belongs to this rank.
+BandFailure check_dv_pair(
+    const DFPT_Pool &pool,
+    const ModuleBase::matrix &wg,
+    int ik,
+    int nbands,
+    const std::vector<std::vector<std::complex<double>>> &bare_g,
+    const std::vector<std::vector<std::complex<double>>> &partner_g,
+    BandPartner partner,
+    int npw_kq);
 
 /// A response calculation requires a converged ground-state SCF endpoint.
 void validate_scf_convergence(bool converged);

@@ -17,9 +17,15 @@ TEST(DFPTPool, AnalyticOperatorStaysLocal)
     std::complex<double> overlap = local_dot;
     local.sum(overlap);
     EXPECT_EQ(overlap, local_dot);
+    const int local_rank = local.rank();
+    const int local_size = local.size();
+    EXPECT_EQ(local_rank, 0);
+    EXPECT_EQ(local_size, 1);
     const bool failed = false;
     const bool any_failure = local.any(failed);
     EXPECT_FALSE(any_failure);
+    const int no_rank = local.first_rank(failed);
+    EXPECT_EQ(no_rank, -1);
 }
 
 TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
@@ -38,6 +44,10 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
     }
 #endif
     const DFPT_Pool pool(basis);
+    const int shard = pool.rank();
+    const int pool_size = pool.size();
+    EXPECT_EQ(shard, basis.poolrank);
+    EXPECT_EQ(pool_size, basis.poolnproc);
     // A three-mode field with coefficients 1-i, 2-2i, 3-3i. Ranks with
     // no modes still take part in each scalar and array reduction.
     const int modes = 3;
@@ -69,6 +79,13 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
 
     const int last_rank = basis.poolnproc - 1;
     const bool failed = basis.poolrank == last_rank;
+    const int first_bad = pool.first_rank(failed);
+    EXPECT_EQ(first_bad, last_rank);
+    const int checks = 2;
+    int votes[checks] = {1, failed};
+    pool.sum(votes, checks);
+    EXPECT_EQ(votes[0], pool_size);
+    EXPECT_EQ(votes[1], 1);
     const double scale = basis.poolrank + 0.5;
     const double max_scale = last_rank + 0.5;
     const bool any_failure = pool.any(failed);
