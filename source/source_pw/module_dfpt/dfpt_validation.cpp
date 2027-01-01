@@ -10,14 +10,18 @@
 namespace ModuleDFPT
 {
 
-const char *pw_rank_error(int world_size)
+const char *pw_rank_error(int world_size, int threads)
 {
     const int single_rank = 1;
-    if (world_size == single_rank)
+    const int two_ranks = 2;
+    const int four_ranks = 4;
+    const int one_thread = 1;
+    const bool parallel = world_size == two_ranks || world_size == four_ranks;
+    if (world_size == single_rank || (parallel && threads == one_thread))
     {
         return "";
     }
-    return "PW DFPT currently requires one MPI process. Run ABACUS directly or use mpiexec -n 1.";
+    return "PW DFPT requires one MPI process or 2 or 4 processes with OMP_NUM_THREADS=1.";
 }
 
 void validate_response_symmetry(const ModuleBase::Vector3<double> &q_fractional, bool ibz_requested)

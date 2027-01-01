@@ -4,6 +4,9 @@
 #include "dfpt_validation.h"
 #include "source_base/parallel_cell.h"
 #include "source_base/parallel_common.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #endif
 
 #include <cerrno>
@@ -64,6 +67,31 @@ bool owned_dyn(const std::string &path)
     return static_cast<bool>(std::getline(file, first)) && static_cast<bool>(std::getline(file, second)) &&
            first == "Dynamical matrix file" && second.find("ABACUS DFPT output") == 0;
 }
+
+bool any_failure(bool failed)
+{
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    if (world.size() > 1)
+    {
+        const int flag = failed;
+        return world.max(flag) != 0;
+    }
+#endif
+    return failed;
+}
+
+bool writer_ok(std::string &error)
+{
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    if (world.size() > 1)
+    {
+        Parallel_Common::bcast_string(error);
+    }
+#endif
+    return error.empty();
+}
 } // namespace
 
 void DFPT_RunSession::record_read(const std::string &path) const
@@ -95,7 +123,16 @@ bool DFPT_RunSession::write_state(const char *state, const std::vector<std::stri
     }
     file.close();
     const std::string destination = output_directory_ + "/dfpt.status";
-    if (file.fail() || std::rename(temporary.c_str(), destination.c_str()) != 0)
+    if (file.fail())
+    {
+        if (running_log_)
+        {
+            (*running_log_) << " [rank 0] Cannot write DFPT status file " << temporary << std::endl;
+        }
+        return false;
+    }
+    record_file(temporary);
+    if (std::rename(temporary.c_str(), destination.c_str()) != 0)
     {
         return false;
     }
@@ -105,21 +142,21 @@ bool DFPT_RunSession::write_state(const char *state, const std::vector<std::stri
 
 void DFPT_RunSession::mark_failed()
 {
-    if (state_ != State::Running && state_ != State::Verified)
+    const bool pending = state_ == State::Running || state_ == State::Verified;
+    bool recorded = true;
+    if (pending)
     {
-        return;
-    }
-    state_ = State::Failed;
-    if (rank_ == 0)
-    {
-        // A failed write leaves Running or Verified, both incomplete.
-        const bool recorded = write_state("Failed", {});
-        const bool can_log = running_log_ != nullptr;
-        if (!recorded && can_log)
+        state_ = State::Failed;
+        if (rank_ == 0)
         {
-            (*running_log_) << " [rank " << rank_ << "] Cannot record Failed in " << output_directory_ << "/dfpt.status"
-                            << std::endl;
+            recorded = write_state("Failed", {});
         }
+    }
+    // Even an idle peer must wait for the writer before terminating the job.
+    const bool unwritten = !recorded;
+    if (any_failure(unwritten) && rank_ == 0 && running_log_)
+    {
+        (*running_log_) << " [rank 0] Cannot record Failed in " << output_directory_ << "/dfpt.status" << std::endl;
     }
 }
 
@@ -154,19 +191,21 @@ bool DFPT_RunSession::begin(
 #ifdef __MPI
     if (parallel)
     {
-        // Keep the writer's startup error if opening or archiving the session failed.
-        if (started)
+        int threads = 1;
+#ifdef _OPENMP
+        const int local_threads = omp_get_max_threads();
+        threads = world.max(local_threads);
+#endif
+        // Preserve a startup I/O error ahead of an unsupported launch.
+        if (rank == 0 && started)
         {
-            error = pw_rank_error(world_size);
+            error = pw_rank_error(world_size, threads);
         }
-        if (!error.empty())
+        if (!writer_ok(error))
         {
-            // Close each running session. Only rank zero writes the failed status.
             mark_failed();
+            return false;
         }
-        // The writer must finish its status update before peers can exit.
-        Parallel_Common::bcast_string(error);
-        return error.empty();
     }
 #endif
     return started;
@@ -349,7 +388,9 @@ bool DFPT_RunSession::archive_previous_products(std::string &error)
 
 bool DFPT_RunSession::verify(std::string &error)
 {
-    if (state_ != State::Running)
+    error.clear();
+    const bool unready = state_ != State::Running;
+    if (any_failure(unready))
     {
         error = "DFPT results cannot be verified in the current session state";
         return false;
@@ -357,6 +398,9 @@ bool DFPT_RunSession::verify(std::string &error)
     if (rank_ == 0 && !write_state("Verified", {}))
     {
         error = "Cannot record verified DFPT results";
+    }
+    if (!writer_ok(error))
+    {
         return false;
     }
     state_ = State::Verified;
@@ -365,13 +409,29 @@ bool DFPT_RunSession::verify(std::string &error)
 
 bool DFPT_RunSession::commit(int nq, bool write_dyn, std::string &error)
 {
-    if (state_ != State::Verified || nq <= 0)
+    error.clear();
+    const bool unready = state_ != State::Verified || nq <= 0;
+    if (any_failure(unready))
     {
         error = "DFPT publication requires verified results and a valid q count";
         return false;
     }
+    if (rank_ == 0)
+    {
+        error = publish_dyn(nq, write_dyn);
+    }
+    if (!writer_ok(error))
+    {
+        return false;
+    }
+    state_ = State::Complete;
+    return true;
+}
+
+std::string DFPT_RunSession::publish_dyn(int nq, bool write_dyn)
+{
     std::vector<std::string> products;
-    if (rank_ == 0 && write_dyn)
+    if (write_dyn)
     {
         for (int q = 0; q < nq; ++q)
         {
@@ -381,29 +441,25 @@ bool DFPT_RunSession::commit(int nq, bool write_dyn, std::string &error)
             record_read(staged);
             if (!owned_dyn(staged))
             {
-                error = "Missing or invalid staged DFPT product: " + staged;
-                return false;
+                return "Missing or invalid staged DFPT product: " + staged;
             }
             // link is an atomic no-overwrite publication on this filesystem;
             // all generation files were staged beneath the same output root.
             if (link(staged.c_str(), destination.c_str()) != 0)
             {
-                error = "Cannot publish DFPT product without overwriting another file: " + destination;
-                return false;
+                return "Cannot publish DFPT product without overwriting another file: " + destination;
             }
+            record_file(destination);
             if (unlink(staged.c_str()) != 0)
             {
-                error = "Cannot finish staging the DFPT product: " + staged;
-                return false;
+                return "Cannot finish staging the DFPT product: " + staged;
             }
             products.push_back(name);
-            record_file(destination);
         }
     }
-    if (rank_ == 0 && !write_state("Complete", products))
+    if (!write_state("Complete", products))
     {
-        error = "Cannot commit DFPT Complete status after product publication";
-        return false;
+        return "Cannot commit DFPT Complete status after product publication";
     }
     // Report the public paths only after the whole generation is complete.
     // The writer's earlier diagnostics refer to temporary staging paths.
@@ -411,7 +467,6 @@ bool DFPT_RunSession::commit(int nq, bool write_dyn, std::string &error)
     {
         std::cout << " DFPT_Write_Dyn: wrote " << output_directory_ << "/" << name << std::endl;
     }
-    state_ = State::Complete;
-    return true;
+    return {};
 }
 } // namespace ModuleDFPT

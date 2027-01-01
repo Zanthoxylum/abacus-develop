@@ -18,7 +18,8 @@ class DFPT_RunSession
     DFPT_RunSession(const DFPT_RunSession &) = delete;
     DFPT_RunSession &operator=(const DFPT_RunSession &) = delete;
 
-    /// Collective on the initialized MPI world. Only rank zero owns the output files.
+    /// All ranks call begin, verify, commit and mark_failed in the same order.
+    /// Only world rank zero owns the output files.
     bool begin(
         const std::string &output_directory,
         int rank,
@@ -47,6 +48,7 @@ class DFPT_RunSession
         int rank,
         std::ostream *running_log,
         std::string &error);
+    std::string publish_dyn(int nq, bool write_dyn);
     bool write_state(const char *state, const std::vector<std::string> &products);
     bool archive_previous_products(std::string &error);
     void record_read(const std::string &path) const;

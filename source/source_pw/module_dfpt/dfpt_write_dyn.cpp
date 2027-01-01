@@ -9,7 +9,7 @@
 // At Gamma with dfpt_compute_q0, the Born effective charges and
 // dielectric tensor are appended in the QE convention.
 //
-// Only the ionode (rank 0 of Comm_Comm) writes, to avoid competing
+// Only world rank zero writes, to avoid competing
 // truncations of the same relative path on a shared directory.
 // ============================================================
 
@@ -18,6 +18,9 @@
 #include "dfpt_pw_data.h"
 
 #include "source_base/constants.h"
+#ifdef __MPI
+#include "source_base/parallel_cell.h"
+#endif
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
 #include "source_cell/unitcell.h"
@@ -36,36 +39,24 @@ namespace ModuleDFPT
 /// where AMU_RY = AMU_AU / 2 = 911.444... (constants.f90 line 57)
 static double amu_to_ry(double mass_amu) { return mass_amu * 911.4442431045; }
 
-bool DFPT_Write_Dyn(
+static bool stage_dyn(
     const UnitCell &ucell,
-    const DFPT_PW_Data &data,
+    const DFPT_PW_Data &response,
     int nq,
     const std::string &out_dir,
-    int my_rank,
     std::ostream *running_log)
 {
-    ModuleBase::TITLE("ModuleDFPT", "DFPT_Write_Dyn");
-    ModuleBase::timer::start("ModuleDFPT", "DFPT_Write_Dyn");
-
-    // only the output rank writes, to avoid competing truncations;
-    // the rank is passed by the caller (no global-state read here)
-    if (my_rank != 0)
-    {
-        ModuleBase::timer::end("ModuleDFPT", "DFPT_Write_Dyn");
-        return true;
-    }
-
     const int nat = ucell.nat;
     const int nat3 = 3 * nat;
     const double alat = ucell.lat0; // bohr, the QE celldm(1)
 
     for (int q = 0; q < nq; ++q)
     {
-        const ModuleBase::ComplexMatrix dm = data.has_dynmat_raw(q) ? data.get_dynmat_raw(q) : data.get_dynmat(q);
+        const ModuleBase::ComplexMatrix dm =
+            response.has_dynmat_raw(q) ? response.get_dynmat_raw(q) : response.get_dynmat(q);
         if (dm.nr != nat3 || dm.nc != nat3)
         {
             ModuleBase::WARNING("DFPT_Write_Dyn", "missing complete dynamical matrix");
-            ModuleBase::timer::end("ModuleDFPT", "DFPT_Write_Dyn");
             return false;
         }
 
@@ -77,8 +68,12 @@ bool DFPT_Write_Dyn(
             // Report the failure; a caller must not commit this output set.
             std::ostringstream err;
             err << "DFPT_Write_Dyn: cannot open " << name.str() << " for writing; q=" << q;
-            ModuleBase::WARNING("DFPT_Write_Dyn", err.str());
-            ModuleBase::timer::end("ModuleDFPT", "DFPT_Write_Dyn");
+            const std::string message = err.str();
+            if (running_log)
+            {
+                (*running_log) << " [rank 0] " << message << std::endl;
+            }
+            ModuleBase::WARNING("DFPT_Write_Dyn", message);
             return false;
         }
         out << std::setprecision(10) << std::scientific;
@@ -127,7 +122,7 @@ bool DFPT_Write_Dyn(
         }
 
         // --- q vector in cartesian 2*pi/alat units (QE convention) ---
-        const ModuleBase::Vector3<double> q_frac = data.get_qvec(q);
+        const ModuleBase::Vector3<double> q_frac = response.get_qvec(q);
         // q_cart = q_frac * G, already in 2*pi/lat0 = 2*pi/alat units
         const ModuleBase::Vector3<double> q_cart = q_frac * ucell.G;
         out << "\n     Dynamical  Matrix in cartesian axes\n\n";
@@ -170,10 +165,10 @@ bool DFPT_Write_Dyn(
         const double gamma_tol = 1.0e-8; ///< empirical parameter: fractional-q Gamma tolerance (dfpt_phon.cpp value)
         const bool q_is_gamma =
             std::abs(q_frac.x) <= gamma_tol && std::abs(q_frac.y) <= gamma_tol && std::abs(q_frac.z) <= gamma_tol;
-        if (q_is_gamma && data.get_compute_q0())
+        if (q_is_gamma && response.get_compute_q0())
         {
-            const ModuleBase::matrix &eps = data.get_dielectric();
-            const ModuleBase::matrix &born0 = data.get_born(0);
+            const ModuleBase::matrix &eps = response.get_dielectric();
+            const ModuleBase::matrix &born0 = response.get_born(0);
             const bool has_eps = eps.nr == 3 && eps.nc == 3;
             const bool has_born = born0.nr == 3 && born0.nc == 3;
             if (has_eps)
@@ -193,7 +188,7 @@ bool DFPT_Write_Dyn(
                 out << "\n     Effective Charges E-U: Z_{alpha}{s,beta}\n\n";
                 for (int ia = 0; ia < nat; ++ia)
                 {
-                    const ModuleBase::matrix &zstar = data.get_born(ia);
+                    const ModuleBase::matrix &zstar = response.get_born(ia);
                     out << "     atom #  " << ia + 1 << "\n";
                     for (int b = 0; b < 3; ++b)
                     {
@@ -212,20 +207,45 @@ bool DFPT_Write_Dyn(
         {
             std::ostringstream err;
             err << "DFPT_Write_Dyn: write error on " << name.str();
-            ModuleBase::WARNING("DFPT_Write_Dyn", err.str());
-            ModuleBase::timer::end("ModuleDFPT", "DFPT_Write_Dyn");
+            const std::string message = err.str();
+            if (running_log)
+            {
+                (*running_log) << " [rank 0] " << message << std::endl;
+            }
+            ModuleBase::WARNING("DFPT_Write_Dyn", message);
             return false;
         }
         std::ostringstream ok;
         ok << "DFPT_Write_Dyn: wrote " << name.str() << std::endl;
         if (running_log != nullptr)
         {
-            (*running_log) << " " << ok.str();
+            (*running_log) << " [rank 0] " << ok.str();
         }
         std::cout << " " << ok.str();
     }
-    ModuleBase::timer::end("ModuleDFPT", "DFPT_Write_Dyn");
     return true;
+}
+
+bool DFPT_Write_Dyn(
+    const UnitCell &ucell,
+    const DFPT_PW_Data &response,
+    int nq,
+    const std::string &out_dir,
+    int my_rank,
+    std::ostream *running_log)
+{
+    ModuleBase::TITLE("ModuleDFPT", "DFPT_Write_Dyn");
+    ModuleBase::timer::Scope timer("ModuleDFPT", "DFPT_Write_Dyn");
+    const bool staged = my_rank != 0 || stage_dyn(ucell, response, nq, out_dir, running_log);
+#ifdef __MPI
+    const ModuleBase::CommunicationDomain world = ModuleBase::world_comm_domain();
+    if (world.size() > 1)
+    {
+        const int failed = !staged;
+        return world.max(failed) == 0;
+    }
+#endif
+    return staged;
 }
 
 } // namespace ModuleDFPT

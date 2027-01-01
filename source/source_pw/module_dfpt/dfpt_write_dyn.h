@@ -17,12 +17,13 @@ namespace ModuleDFPT
 /// file format, one file per q point into out_dir/dyn.q<i>. See the .cpp
 /// header comment for the exact layout and conventions.
 ///
+/// Collective in MPI builds. Only rank zero stages files. All ranks receive the outcome.
 /// running_log (nullable): the running log stream for the created-file
 /// confirmations (AGENTS rule 16); when null the confirmation goes to
 /// stdout only. Returns false on a missing matrix or any write failure.
 bool DFPT_Write_Dyn(
     const UnitCell &ucell,
-    const DFPT_PW_Data &data,
+    const DFPT_PW_Data &response,
     int nq,
     const std::string &out_dir,
     int my_rank,

@@ -152,8 +152,12 @@ TEST_F(DFPTWriteDynTest, GammaOnlyPolarRecordsAndInjectedLog)
     expect_values(dyn0, "atom #  2", {2, -4, 0, 0});
 
     // both created-file confirmations land in the injected log stream
-    EXPECT_NE(running_log.str().find("DFPT_Write_Dyn: wrote " + dir + "/dyn.q0"), std::string::npos);
-    EXPECT_NE(running_log.str().find("DFPT_Write_Dyn: wrote " + dir + "/dyn.q1"), std::string::npos);
+    const std::string written = "[rank 0] DFPT_Write_Dyn: wrote " + dir;
+    const std::string trace = running_log.str();
+    const std::string gamma_path = written + "/dyn.q0";
+    const std::string finite_q_path = written + "/dyn.q1";
+    EXPECT_NE(trace.find(gamma_path), std::string::npos);
+    EXPECT_NE(trace.find(finite_q_path), std::string::npos);
 
     EXPECT_EQ(std::remove((dir + "/dyn.q0").c_str()), 0);
     EXPECT_EQ(std::remove((dir + "/dyn.q1").c_str()), 0);

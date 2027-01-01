@@ -10,9 +10,9 @@ q explicitly. The real-space grids must agree even when the two reciprocal
 cutoffs differ. A missing kernel, incompatible grid or absent ground-state
 XC potential for an NLCC species stops the response before publication.
 
-The response implementation currently supports single-rank, nonmagnetic,
-insulating NC-pseudopotential calculations. It rejects an unconverged GS SCF
-endpoint and an occupied/empty degeneracy or inversion, including a degenerate
+PW DFPT supports nonmagnetic, insulating NC-pseudopotential calculations.
+It rejects an unconverged ground-state SCF endpoint and an occupied/empty
+degeneracy or inversion, including a degenerate
 multiplet cut by fixed integer occupations. The gap floor is 1e-10 Ry when
 computed empty bands are available; a band set containing only occupied
 states remains supported. The symmetry-reduced response
@@ -164,12 +164,22 @@ the same response report used by the Gamma solver.
 
 ## Error reporting and output generation
 
-Run PW DFPT directly or with `mpiexec -n 1`. The session checks the world
-size before ground-state setup, including when each k-point pool has
-only one process. A multi-process launch fails with status 1. If the
-session starts, rank zero archives old products and attempts to record
-`Failed` before sharing the diagnostic. A file error during startup takes
-precedence over the process-count diagnostic.
+Single-process calculations retain the full choice of q points, symmetry
+and polar options. Multi-process runs require the distributed PW response
+operators and collective ground-state checks. With these prerequisites,
+two or four MPI processes can share one nonpolar Gamma calculation with
+the full electronic k list. Use one k pool, one band
+group and `OMP_NUM_THREADS=1`. Set `symmetry -1`, `dfpt_compute_q0 false`
+and `dfpt_loto false`. Supply just Gamma in the phonon q list. Each process
+needs plane waves at every electronic k point, which may be nonzero.
+See `tests/tests_pw_dfpt/gamma_si_full` and `gamma_si_aniso_full` for
+examples with one and two electronic k points.
+
+The session checks process and thread counts before ground-state setup.
+Startup file errors take precedence over launch diagnostics. All ranks
+take part in verification, staging and publication. Only world rank zero
+writes the status file and dynamical matrices. A failed attempt to record
+`Failed` leaves the run incomplete.
 
 `DFPT_PW::run_report()` returns the first failed solve and its diagnostic
 before any dependent response or matrix assembly. The ESolver checks this

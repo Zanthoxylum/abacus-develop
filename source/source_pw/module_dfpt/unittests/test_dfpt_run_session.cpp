@@ -278,6 +278,8 @@ TEST_F(DFPTSessionTest, UnwritableManifestCannotReportCompletion)
     EXPECT_NE(error.find("Cannot commit"), std::string::npos);
     session.mark_failed();
     const std::string trace = log.str();
+    const std::string write_error = "[rank 0] Cannot write DFPT status file " + blocker;
+    EXPECT_NE(trace.find(write_error), std::string::npos);
     const std::string message = "Cannot record Failed in " + root + "/dfpt.status";
     const size_t warning = trace.find(message);
     EXPECT_NE(warning, std::string::npos);
@@ -292,9 +294,16 @@ TEST_F(DFPTSessionTest, UnwritableManifestCannotReportCompletion)
 TEST_F(DFPTSessionTest, NoDynOutputIsCompleteAndCannotBeInvalidated)
 {
     ModuleDFPT::DFPT_RunSession session;
-    ASSERT_TRUE(session.begin(root, 0, &log, error)) << error;
+    const int writer_rank = 0;
+    const int single_q = 1;
+    const bool write_dyn = false;
+    ASSERT_TRUE(session.begin(root, writer_rank, &log, error)) << error;
+    error = "previous verification error";
     ASSERT_TRUE(session.verify(error)) << error;
-    ASSERT_TRUE(session.commit(1, false, error)) << error;
+    EXPECT_TRUE(error.empty());
+    error = "previous publication error";
+    ASSERT_TRUE(session.commit(single_q, write_dyn, error)) << error;
+    EXPECT_TRUE(error.empty());
     const std::string published = status();
     EXPECT_NE(published.find("state Complete"), std::string::npos);
     EXPECT_NE(published.find("product_count 0"), std::string::npos);
