@@ -258,13 +258,16 @@ void DFPT_PW::Impl::symmetrize_q0_tensors()
 bool DFPT_PW::Impl::init_orbit_projection()
 {
     ModuleBase::TITLE("DFPT_PW", "init_orbit_projection");
-    ModuleBase::timer::start("DFPT_PW", "init_orbit_projection");
+    ModuleBase::timer::Scope timer("DFPT_PW", "init_orbit_projection");
     if (orbit_ready_)
     {
-        ModuleBase::timer::end("DFPT_PW", "init_orbit_projection");
         return true;
     }
     const int nat = ucell_->nat;
+    if (nat <= 0 || ucell_->symm.nrotk <= 0)
+    {
+        return false;
+    }
     // the mode-image table: every space-group operation's action on the
     // 3N displacement basis (atom image + rotated direction)
     std::vector<std::vector<int>> atom_images(ucell_->symm.nrotk);
@@ -281,24 +284,40 @@ bool DFPT_PW::Impl::init_orbit_projection()
     if (orbit_ops_.empty())
     {
         ModuleBase::WARNING("DFPT_PW::init_orbit_projection", "mode-image table construction failed");
-        ModuleBase::timer::end("DFPT_PW", "init_orbit_projection");
         return false;
     }
-    // the FFT-grid -> G-list map (the rhog_symmetry caller pattern,
-    // serial only, matching the DFPT path)
-    orbit_ixyz2ipw_.assign(pw_rho_->fftnxyz, -1);
-    for (int ig = 0; ig < pw_rho_->npw; ++ig)
+    // Store only local owners. A remote image can be resolved only after
+    // the whole pool has checked this map.
+    const ModulePW::PW_Basis &rho = *pw_rho_;
+    const bool missing = rho.npw > 0 && (!rho.ig2isz || !rho.is2fftixy);
+    if (missing || rho.npw < 0 || rho.npw > rho.fftnxyz || !OrbitGrid::valid_fft(rho))
     {
-        const int isz = pw_rho_->ig2isz[ig];
-        const int iz = isz % pw_rho_->nz;
-        const int is = isz / pw_rho_->nz;
-        const int ixy = pw_rho_->is2fftixy[is];
-        const int ix = ixy / pw_rho_->fftny;
-        const int iy = ixy % pw_rho_->fftny;
-        orbit_ixyz2ipw_[(ix * pw_rho_->fftny + iy) * pw_rho_->fftnz + iz] = ig;
+        return false;
+    }
+    const int sticks = rho.fftnxyz / rho.nz;
+    const int absent = -1;
+    orbit_ixyz2ipw_.assign(rho.fftnxyz, absent);
+    for (int ig = 0; ig < rho.npw; ++ig)
+    {
+        const int isz = rho.ig2isz[ig];
+        const int stick = isz / rho.nz;
+        if (isz < 0 || stick >= rho.nst)
+        {
+            return false;
+        }
+        const int ixy = rho.is2fftixy[stick];
+        if (ixy < 0 || ixy >= sticks)
+        {
+            return false;
+        }
+        const int cell = ixy * rho.nz + isz % rho.nz;
+        if (orbit_ixyz2ipw_[cell] != absent)
+        {
+            return false;
+        }
+        orbit_ixyz2ipw_[cell] = ig;
     }
     orbit_ready_ = true;
-    ModuleBase::timer::end("DFPT_PW", "init_orbit_projection");
     return true;
 }
 

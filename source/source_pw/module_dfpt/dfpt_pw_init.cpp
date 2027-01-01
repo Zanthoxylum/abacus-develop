@@ -131,6 +131,7 @@ void DFPT_PW::init(const DFPT_PW_InitContext &ctx)
     Structure_Factor *const sf = ctx.sf;
 
     pimpl_->ucell_ = ucell;
+    pimpl_->orbit_ready_ = false;
     pimpl_->gs_psi_ = *psi;
     pimpl_->gs_time_reversal_reduced_ = ctx.gs_time_reversal_reduced;
     pimpl_->pw_rho_ = pw_rho;
@@ -210,29 +211,31 @@ bool DFPT_PW::Impl::has_nlcc() const
     return false;
 }
 
-DFPT_PW::ResponseResult DFPT_PW::Impl::init_mixing(
-    const std::vector<std::complex<double>> &v_sc_seed, std::vector<std::complex<double>> &v_sc_in_r) const
+bool DFPT_PW::Impl::valid_mixing(const DFPT_Pool &pool, bool potential) const
 {
-    const DFPT_Pool pool(*pw_rho_);
     // Check the replicated parameters once, before different iteration limits
     // or mixing methods can change the sequence of collective operations.
-    const bool potential = mix_type_ == "v_sc_plain" || mix_type_ == "v_sc_broyden";
     const bool broyden = mix_type_ == "v_sc_broyden" || mix_type_ == "rho_broyden";
     const bool kerker = mix_type_ == "rho_kerker";
     const int controls = 8;
     const std::array<double, controls> settings = {static_cast<double>(max_iter_), conv_thr_,
         static_cast<double>(potential), static_cast<double>(broyden), static_cast<double>(kerker), mix_beta_,
         static_cast<double>(broyden_ndim_), kerker_a2_};
-    std::array<double, controls> reference = {};
-    if (pool.rank() == 0)
-    {
-        reference = settings;
-    }
+    const bool root = pool.rank() == 0;
+    std::array<double, controls> reference = root ? settings : std::array<double, controls>{};
     double *root_settings = reference.data();
     pool.sum(root_settings, controls);
     const bool bad_limit = max_iter_ < 1 || !std::isfinite(conv_thr_) || conv_thr_ <= 0.0;
     const bool invalid = bad_limit || settings != reference;
-    if (pool.any(invalid))
+    return !pool.any(invalid);
+}
+
+DFPT_PW::ResponseResult DFPT_PW::Impl::init_mixing(
+    const std::vector<std::complex<double>> &v_sc_seed, std::vector<std::complex<double>> &v_sc_in_r) const
+{
+    const DFPT_Pool pool(*pw_rho_);
+    const bool potential = mix_type_ == "v_sc_plain" || mix_type_ == "v_sc_broyden";
+    if (!valid_mixing(pool, potential))
     {
         return ResponseResult::failure("Invalid or inconsistent DFPT mixing controls in the FFT pool");
     }

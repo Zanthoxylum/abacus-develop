@@ -6,6 +6,7 @@
 #include "dfpt_metal.h"
 #include "dfpt_pert.h"
 #include "dfpt_phon.h"
+#include "dfpt_pool.h"
 #include "dfpt_pw.h"
 #include "dfpt_pw_data.h"
 #include "dfpt_q0.h"
@@ -37,6 +38,32 @@ namespace ModuleDFPT
 {
 
 class XC_First_Order;
+
+/// Compact reciprocal indices for one FFT pool and its local response columns.
+class OrbitGrid
+{
+  public:
+    static bool valid_fft(const ModulePW::PW_Basis &rho);
+    bool index_g(const ModulePW::PW_Basis &rho, const std::vector<int> &local_g);
+    bool project(
+        const ModulePW::PW_Basis &rho,
+        const std::vector<ModeOpImage> &ops,
+        const std::vector<std::vector<std::complex<double>>> &drho_g,
+        std::vector<std::vector<std::complex<double>>> &sym_drho_g);
+
+  private:
+    int compact_g(const ModulePW::PW_Basis &rho, const std::vector<int> &local_g);
+    bool same_grid(const ModulePW::PW_Basis &rho) const;
+    bool valid_modes(
+        const ModulePW::PW_Basis &rho, const std::vector<ModeOpImage> &ops,
+        const std::vector<std::vector<std::complex<double>>> &drho_g) const;
+    int nx_ = 0;
+    int ny_ = 0;
+    int nz_ = 0;
+    int npw_pool_ = 0;
+    std::vector<int> fft_to_g_;
+    std::vector<int> local_to_g_;
+};
 
 /// Private implementation body of DFPT_PW (opaque in the public header).
 ///
@@ -84,6 +111,7 @@ class DFPT_PW::Impl
 
     bool has_nlcc() const;
     ResponseResult require_xc() const;
+    bool valid_mixing(const DFPT_Pool &pool, bool potential) const;
     ResponseResult init_mixing(
         const std::vector<std::complex<double>> &v_sc_seed, std::vector<std::complex<double>> &v_sc_in_r) const;
     ResponseResult check_xc_drho(

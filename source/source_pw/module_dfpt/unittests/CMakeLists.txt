@@ -91,6 +91,7 @@ if(ENABLE_MPI)
   set(serial_driver_libs dfpt_ut_validation)
   set(serial_driver_sources ${driver_sources} ../dfpt_stern.cpp)
   set(config_driver_sources
+      ${dfpt_mpi_main}
       ${driver_sources}
       ${pert_sources}
       ${rho_sources}
@@ -175,6 +176,7 @@ addtest(
           test_dfpt_pw.cpp
           test_dfpt_pw_init.cpp
           test_dfpt_pw_solve.cpp
+          test_dfpt_pw_orbit.cpp
           test_dfpt_pw_mesh.cpp
           test_dfpt_pw_q0.cpp
           ${serial_driver_sources})
@@ -222,4 +224,4 @@ addtest(
        dfpt_ut_config_pool
        ${config_libs}
        planewave
-  SOURCES test_dfpt_pw_run.cpp ${config_driver_sources})
+  SOURCES test_dfpt_pw_run.cpp test_dfpt_pw_orbit.cpp ${config_driver_sources})

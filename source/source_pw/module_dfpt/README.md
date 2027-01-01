@@ -90,6 +90,14 @@ electric-field directions together. Each self-consistent iteration:
    the correct displacement's NLCC core response for each potential.
 5. Mixes the joint vector and checks its relative input/output residual.
 
+For a distributed charge basis, the Gamma projector checks unique ownership
+of each retained FFT cell and assigns a common G index across the pool.
+It gathers one density column at a time, rotates it with the signed Miller
+indices and the fractional translation, then mixes Cartesian components
+on the destination shard. Empty shards participate in every reduction.
+The residual and Broyden products use the same charge pool. This internal
+projection leaves the restrictions on MPI launches unchanged.
+
 The joint solver respects `dfpt_mix_type`, `dfpt_mix_beta`, `dfpt_conv_thr` and
 `dfpt_max_iter`. An unconverged joint response stops the calculation instead of
 being marked converged. The existing full-mesh solver and Gamma ground-state
