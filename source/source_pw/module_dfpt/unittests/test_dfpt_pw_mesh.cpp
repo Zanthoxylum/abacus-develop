@@ -26,6 +26,8 @@ DFPT_PW::ResponseResult DFPTResponseTest::run_finite_q()
     const DFPT_PW::ResponseResult q_status = pw_solver.run_non_gamma(finite_q_idx);
     EXPECT_EQ(pw_solver.pw_rho_, &rho_);
     EXPECT_EQ(pw_solver.pw_wfc_, &wfc_);
+    EXPECT_TRUE(pw_solver.occ_kq_.empty());
+    EXPECT_TRUE(pw_solver.eig_kq_.empty());
     EXPECT_EQ(pw_solver.gs_psi_.get_ngk_pointer(), gs_npw_by_k);
     EXPECT_EQ(pw_solver.eig_(gamma_k, occ_band), gs_eig_ry);
     EXPECT_EQ(pw_solver.wg_(gamma_k, occ_band), weights_(gamma_k, occ_band));
@@ -75,10 +77,16 @@ TEST_F(DFPTResponseTest, FiniteQRejectsMissingIncomingStates)
 TEST_F(DFPTResponseTest, FiniteQRejectsMissingShiftedStates)
 {
     // Keep the stored k basis intact but exclude every G at the nonzero q.
+    const double cutoff = wfc_.gk_ecut;
     wfc_.gk_ecut = 0.0;
     const DFPT_PW::ResponseResult q_status = run_finite_q();
     expect_failure(q_status, "stage=nscf leg=kq q_index=1 k_index=0");
     EXPECT_TRUE(data().get_phon_freq(finite_q_idx).empty());
+
+    wfc_.gk_ecut = cutoff;
+    const DFPT_PW::ResponseResult retry = run_finite_q();
+    ASSERT_TRUE(retry.ok) << retry.message;
+    EXPECT_TRUE(data().get_converged(finite_q_idx, first_irrep));
 }
 
 TEST_F(DFPTResponseTest, FiniteQRejectsInnerFailure)

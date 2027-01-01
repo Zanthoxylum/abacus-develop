@@ -16,8 +16,10 @@ namespace ModuleDFPT
 {
 namespace
 {
-std::string diagonalize_response(
+std::string solve_endpoint(
     DFPT_HamiltShift &hamiltonian,
+    const ModuleBase::Vector3<double> &q_cart,
+    int ik,
     double tpiba2,
     int nbands,
     int nocc,
@@ -25,17 +27,21 @@ std::string diagonalize_response(
     std::vector<std::vector<std::complex<double>>> &states,
     std::vector<double> &energies)
 {
-    const DFPT_KQ_Basis &basis = hamiltonian.basis();
-    const int size = basis.get_npwk();
-    const int wanted = response_band_count(nbands, nocc, size);
+    const int pool_npw = hamiltonian.try_context(q_cart, ik);
+    const int wanted = response_band_count(nbands, nocc, pool_npw);
     if (wanted == 0)
     {
         return "response basis cannot hold all occupied states";
     }
-    std::vector<double> preconditioner(size);
-    for (int ig = 0; ig < size; ++ig)
+    const double zero_shift_ry = 0.0;
+    hamiltonian.set_shift(zero_shift_ry);
+    const DFPT_KQ_Basis &basis = hamiltonian.basis();
+    const int local_npw = basis.get_npwk();
+    const double floor_ry = 0.1;
+    std::vector<double> preconditioner(local_npw);
+    for (int ig = 0; ig < local_npw; ++ig)
     {
-        preconditioner[ig] = basis.get_gk2(ig) * tpiba2 + 0.1;
+        preconditioner[ig] = basis.get_gk2(ig) * tpiba2 + floor_ry;
     }
     const int max_iter = 200;
     const int status =
@@ -139,6 +145,12 @@ void DFPT_PW::Impl::bind_resp_basis(ModulePW::PW_Basis_K *wfc_basis, double core
     rho_.init(config, core_ggecut);
     phon_.init(*ucell_, pw_rho_, &pert_);
     hamilt_.reset(new DFPT_HamiltShift(*ucell_, pw_rho_, wfc_basis, veff_r_, &pert_));
+}
+
+void DFPT_PW::Impl::clear_kq_states()
+{
+    occ_kq_.clear();
+    eig_kq_.clear();
     last_q_ = -1;
     last_ik_ = -1;
 }
@@ -163,26 +175,12 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
     const double threshold = std::min(1e-10, response_threshold);
     const ModuleBase::Vector3<double> zero_q;
     const ModuleBase::Vector3<double> q_cart = data_.get_qvec(q_idx) * ucell_->G;
-    const double zero_shift_ry = 0.0;
-    const DFPT_Pool pool(*pw_wfc_);
-    const bool single_rank = pool.size() == 1;
     for (int ik = 0; ik < nk; ++ik)
     {
         std::vector<std::vector<std::complex<double>>> occupied;
         std::vector<double> eigenvalues;
-        std::string k_error;
-        // Report a missing incident basis before set_context enters the FFT checks.
-        // A local count alone cannot determine the capacity of a distributed basis.
-        if (single_rank && npw_by_k[ik] == 0)
-        {
-            k_error = "response basis cannot hold all occupied states";
-        }
-        else
-        {
-            hamilt_->set_context(zero_q, ik);
-            hamilt_->set_shift(zero_shift_ry);
-            k_error = diagonalize_response(*hamilt_, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
-        }
+        const std::string k_error =
+            solve_endpoint(*hamilt_, zero_q, ik, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
         if (!k_error.empty())
         {
             const std::string reason = "DFPT response failure: stage=nscf leg=k q_index=" + std::to_string(q_idx) +
@@ -199,10 +197,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
                 psi_k_g(ik, band, ig) = occupied[band][ig];
             }
         }
-        hamilt_->set_context(q_cart, ik);
-        hamilt_->set_shift(zero_shift_ry);
         const std::string kq_error =
-            diagonalize_response(*hamilt_, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
+            solve_endpoint(*hamilt_, q_cart, ik, ucell_->tpiba2, nbands, nocc, threshold, occupied, eigenvalues);
         if (!kq_error.empty())
         {
             const std::string reason = "DFPT response failure: stage=nscf leg=kq q_index=" + std::to_string(q_idx) +
@@ -245,6 +241,8 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::build_response_states(
 
 DFPT_PW::ResponseResult DFPT_PW::Impl::run_non_gamma(int q_idx)
 {
+    // The response mesh can fail before the temporary basis is bound.
+    clear_kq_states();
     ModulePW::PW_Basis_K *const original_basis = pw_wfc_;
     ModulePW::PW_Basis *const original_rho = pw_rho_;
     const psi::Psi<std::complex<double>> original_states = gs_psi_;
@@ -290,6 +288,23 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_non_gamma(int q_idx)
             std::cout << " DFPT full response mesh: " << kq_orbits.fallback_reason << std::endl;
         }
     }
+    // Agree on the endpoint loop and band capacity before constructing the local Psi.
+    const DFPT_Pool pool(*wfc_basis);
+    const int nk = wfc_basis->nks;
+    const int pool_nk = pool.max(nk);
+    const int pool_bands = pool.max(nbands);
+    const int pool_occ = pool.max(nocc);
+    const bool same_bands = nbands == pool_bands && nocc == pool_occ;
+    const bool same_mesh = nk > 0 && nk == pool_nk;
+    const bool has_counts = wfc_basis->npwk && wfc_basis->npwk_max > 0;
+    const bool invalid = !same_bands || !same_mesh || !has_counts;
+    if (pool.any(invalid))
+    {
+        pw_rho_ = original_rho;
+        const std::string reason = "DFPT response failure: stage=nscf leg=k q_index=" + std::to_string(q_idx) +
+                                   " invalid or inconsistent k mesh or band counts";
+        return ResponseResult::failure(reason);
+    }
     // The FFT box expands the valence representation. The model core keeps
     // the actual ground-state cutoff, including any grid limitation.
     bind_resp_basis(wfc_basis, original_rho->ggecut);
@@ -307,6 +322,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::run_non_gamma(int q_idx)
     wg_ = original_weights;
     eig_ = original_energies;
     pw_rho_ = original_rho;
+    clear_kq_states();
     bind_resp_basis(original_basis, DFPT_Rho::basis_only);
     return q_status;
 }

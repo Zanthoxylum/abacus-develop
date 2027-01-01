@@ -10,7 +10,7 @@ namespace ModuleDFPT
 {
 
 /**
- * @brief Block-Davidson eigensolver for the full k+q Hamiltonian.
+ * @brief Block-Davidson eigensolver for the full k or k+q Hamiltonian.
  *
  * QE aligns the k+q occupied states with an nscf diagonalization
  * (run_nscf -> non_scf_ph) rather than any copy from the ground-state
@@ -31,21 +31,23 @@ class DFPT_NSCF
     /**
      * @brief Solve the lowest nwant eigenpairs of the operator.
      * @param hop  full-Hamiltonian operator (apply must be H, no shift)
-     * @param precond diagonal preconditioner, size = hop.dimension()
-     * @param nwant number of lowest eigenpairs requested (<= dimension)
+     * @param precond diagonal preconditioner, local length = hop.dimension()
+     * @param nwant number of lowest eigenpairs requested (at most the pool PW count)
      * @param max_iter outer Davidson iterations
      * @param eig_tol convergence threshold on the residual norm (Ry)
-     * @param psi output eigenvectors [nwant][n]
-     * @param eig output eigenvalues ascending [nwant]
-     * @return 0 converged, >0 iterations used without full convergence
+     * @param psi local eigenvectors [nwant][local G], including zero-width shards
+     * @param eig replicated eigenvalues ascending [nwant]
+     * Invalid solves clear both outputs. The iteration limit returns the last Ritz pairs.
+     * @return 0 converged, >0 iteration limit, <0 invalid data or eigensolve failure
      */
-    static int lowest_eigpairs(const DFPT_Stern::LinearOperator& hop,
-                               const std::vector<double>& precond,
-                               int nwant,
-                               int max_iter,
-                               double eig_tol,
-                               std::vector<std::vector<std::complex<double>>>& psi,
-                               std::vector<double>& eig);
+    static int lowest_eigpairs(
+        const DFPT_Stern::LinearOperator &hop,
+        const std::vector<double> &precond,
+        int nwant,
+        int max_iter,
+        double eig_tol,
+        std::vector<std::vector<std::complex<double>>> &psi,
+        std::vector<double> &eig);
 };
 
 } // namespace ModuleDFPT

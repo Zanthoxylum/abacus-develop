@@ -184,7 +184,11 @@ four representative response pairs with an independent eight-pair solve
 using `symmetry 0`.
 
 Each finite-q NSCF solve retains up to the requested ground-state band
-count within the actual basis capacity. All occupied states must fit.
+count within the PW pool capacity at that endpoint. All occupied states
+must fit. The Davidson solver distributes the wavefunction rows and
+replicates the projected Hamiltonian. Ranks with no local shifted rows
+still participate in the transforms and reductions. Multi-rank finite-q
+production runs remain disabled.
 Only computed bands enter the insulating gap check over both k and k+q.
 A failed NSCF solve or invalid spectrum stops the calculation through
 the same response report used by the Gamma solver.

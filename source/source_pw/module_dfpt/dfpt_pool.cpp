@@ -26,6 +26,15 @@ DFPT_Pool::DFPT_Pool(const ModulePW::PW_Basis &basis)
 #endif
 }
 
+int DFPT_Pool::pw_count(int npw_local) const
+{
+    // All representable totals are exact in double. Avoid overflow in an int reduction.
+    const double limit = std::numeric_limits<int>::max();
+    double npw_pool = npw_local < 0 ? limit + 1.0 : npw_local;
+    sum(npw_pool);
+    return npw_pool > limit ? -1 : static_cast<int>(npw_pool);
+}
+
 int DFPT_Pool::rank() const
 {
 #ifdef __MPI
@@ -99,17 +108,24 @@ void DFPT_Pool::sum(std::complex<double> &overlap) const
 
 void DFPT_Pool::sum(std::vector<std::complex<double>> &overlaps) const
 {
+    std::complex<double> *coeffs = overlaps.data();
+    const std::size_t count = overlaps.size();
+    sum(coeffs, count);
+}
+
+void DFPT_Pool::sum(std::complex<double> *coeffs, std::size_t count) const
+{
     // C++11 guarantees interleaved real and imaginary parts. Bound the
     // number of complex entries before converting to the domain's int count.
     const std::size_t block_limit = std::numeric_limits<int>::max() / complex_parts;
     std::size_t offset = 0;
-    while (offset < overlaps.size())
+    while (offset < count)
     {
-        const std::size_t remaining = overlaps.size() - offset;
+        const std::size_t remaining = count - offset;
         const std::size_t block = std::min(remaining, block_limit);
-        const int count = static_cast<int>(block) * complex_parts;
-        double *parts = reinterpret_cast<double *>(&overlaps[offset]);
-        sum(parts, count);
+        const int nreal = static_cast<int>(block) * complex_parts;
+        double *parts = reinterpret_cast<double *>(&coeffs[offset]);
+        sum(parts, nreal);
         offset += block;
     }
 }

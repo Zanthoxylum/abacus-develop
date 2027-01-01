@@ -122,6 +122,34 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
     ModuleBase::timer::end("DFPT_HamiltShift", "set_context");
 }
 
+DFPT_Pool DFPT_HamiltShift::pw_pool() const { return DFPT_Pool(*pw_wfc_); }
+
+int DFPT_HamiltShift::try_context(const ModuleBase::Vector3<double> &q_cart, int k_idx)
+{
+    ModuleBase::TITLE("DFPT_HamiltShift", "try_context");
+    ModuleBase::timer::Scope timer("DFPT_HamiltShift", "try_context");
+    const DFPT_Pool pool = pw_pool();
+    // The incident FFT needs waves on every rank. A shifted shard may be empty.
+    const bool valid_k = k_idx >= 0 && k_idx < pw_wfc_->nks;
+    const bool has_count = valid_k && pw_wfc_->npwk;
+    const int npw_k = has_count ? pw_wfc_->npwk[k_idx] : 0;
+    const bool valid_width = npw_k > 0 && npw_k <= pw_wfc_->npwk_max;
+    const bool missing = !pw_rho_ || !valid_width;
+    if (!pool.any(missing))
+    {
+        set_context(q_cart, k_idx);
+        const int local_npw = kq_.get_npwk();
+        const int pool_npw = pool.pw_count(local_npw);
+        if (pool_npw > 0)
+        {
+            return pool_npw;
+        }
+    }
+    kq_.clear();
+    vkb_cache_.clear();
+    return 0;
+}
+
 void DFPT_HamiltShift::set_shift(double shift)
 {
     ModuleBase::TITLE("DFPT_HamiltShift", "set_shift");
@@ -218,7 +246,8 @@ double DFPT_HamiltShift::debug_t_vnl(const std::vector<std::complex<double>> &x)
     const int npw = kq_.get_npwk();
     const DFPT_Pool pool(*pw_wfc_);
     const bool short_wave = x.size() < static_cast<size_t>(npw);
-    if (pool.any(short_wave))
+    const bool invalid = !kq_.is_valid() || short_wave;
+    if (pool.any(invalid))
     {
         ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing shifted Hamiltonian input.");
     }

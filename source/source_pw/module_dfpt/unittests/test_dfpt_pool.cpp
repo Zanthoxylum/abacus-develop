@@ -48,6 +48,7 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
     EXPECT_EQ(pool_size, basis.poolnproc);
     // A three-mode field with coefficients 1-i, 2-2i, 3-3i. Ranks with
     // no modes still take part in each scalar and array reduction.
+    int npw_local = 0;
     const int modes = 3;
     const int channels = 2;
     std::vector<std::complex<double>> overlaps(channels);
@@ -55,6 +56,7 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
     double norm2 = 0.0;
     for (int ig = basis.poolrank; ig < modes; ig += basis.poolnproc)
     {
+        ++npw_local;
         const double amplitude = ig + 1;
         const std::complex<double> psi_g(amplitude, -amplitude);
         overlap += psi_g;
@@ -62,6 +64,11 @@ TEST(DFPTPool, SumComplexOverlapsOnUnequalShards)
         overlaps[1] += std::conj(psi_g) * amplitude;
         norm2 += std::norm(psi_g);
     }
+    const int npw_pool = pool.pw_count(npw_local);
+    EXPECT_EQ(npw_pool, modes);
+    const int invalid_shard = basis.poolrank == 0 ? -1 : npw_local;
+    const int invalid_count = pool.pw_count(invalid_shard);
+    EXPECT_EQ(invalid_count, -1);
     pool.sum(overlap);
     pool.sum(overlaps);
     pool.sum(norm2);

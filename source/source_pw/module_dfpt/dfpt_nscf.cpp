@@ -1,7 +1,7 @@
 #include "dfpt_nscf.h"
+#include "dfpt_pool.h"
 
 #include "source_base/complexmatrix.h"
-#include "source_base/global_function.h"
 #include "source_base/module_external/lapack_connector.h"
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <random>
+#include <utility>
 
 namespace ModuleDFPT
 {
@@ -19,15 +21,15 @@ namespace ModuleDFPT
 namespace
 {
 
-// column-major hermitian product V^dagger W -> m x m
-void hermitian_project(
+// Project the distributed vectors onto the replicated Davidson subspace.
+void project_h(
     const std::vector<std::vector<std::complex<double>>> &v,
     const std::vector<std::vector<std::complex<double>>> &w,
     int n,
     int m,
-    ModuleBase::ComplexMatrix &out)
+    ModuleBase::ComplexMatrix &out,
+    const DFPT_Pool &pool)
 {
-    out.zero_out();
     for (int j = 0; j < m; ++j)
     {
         for (int i = 0; i < m; ++i)
@@ -42,12 +44,49 @@ void hermitian_project(
             out(i, j) = acc;
         }
     }
+    // V and H V stay distributed. All ranks diagonalize the same projected H.
+    pool.sum(out.c, out.size);
 }
 
-// M <- V * S for column-combination matrix S (n x m out from n x m_in).
-// The two LapackConnector::zheev transposes cancel: the round-trip leaves
-// the C++ matrix holding the eigenvector entries un-conjugated, so S is
-// consumed exactly as returned.
+bool finite_matrix(const ModuleBase::ComplexMatrix &mat)
+{
+    for (std::size_t i = 0; i < mat.size; ++i)
+    {
+        if (!std::isfinite(mat.c[i].real()) || !std::isfinite(mat.c[i].imag()))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool solve_ritz(ModuleBase::ComplexMatrix &mat, std::vector<double> &theta, const DFPT_Pool &pool)
+{
+    // Reject invalid projected entries before passing the replicated matrix to LAPACK.
+    if (!finite_matrix(mat))
+    {
+        return false;
+    }
+    const int m = mat.nr;
+    // ZHEEV needs at least 2m-1 complex and 3m-2 real entries.
+    const int padding = 10;
+    const int workspace = 2 * m + padding;
+    const int real_workspace = 3 * m + padding;
+    std::vector<std::complex<double>> work(workspace);
+    std::vector<double> rwork(real_workspace);
+    const char eigenvectors = 'V';
+    const char upper = 'U';
+    int info = 0;
+    LapackConnector::zheev(eigenvectors, upper, m, mat, m, theta.data(), work.data(), workspace, rwork.data(), &info);
+    bool invalid = info != 0 || !finite_matrix(mat);
+    for (const double energy : theta)
+    {
+        invalid = invalid || !std::isfinite(energy);
+    }
+    return !pool.any(invalid);
+}
+
+// The connector transposes twice, so the Ritz coefficients need no conjugation.
 void combine(
     const std::vector<std::vector<std::complex<double>>> &v,
     const ModuleBase::ComplexMatrix &s,
@@ -76,38 +115,39 @@ void combine(
     }
 }
 
-// in-place modified Gram-Schmidt orthonormalization of the head columns of
-// vecs against the orthonormal basis; returns false when a column is
-// linearly dependent (norm below the floor) after two passes
+// Two passes of modified Gram-Schmidt against the preceding columns.
 bool orthogonalize(
     std::vector<std::vector<std::complex<double>>> &vecs,
     int head,
-    int against_from,
-    int against_to,
     int n,
-    bool relative_dependence)
+    int pool_npw,
+    const DFPT_Pool &pool,
+    bool scale_trial)
 {
-    if (relative_dependence)
+    // Tight residuals are small by construction. Test linear dependence
+    // relative to the entire trial vector, including remote G coefficients.
+    if (scale_trial)
     {
-        double scale = 0.0;
+        double trial_norm2 = 0.0;
         for (int l = 0; l < n; ++l)
         {
-            scale += std::norm(vecs[head][l]);
+            trial_norm2 += std::norm(vecs[head][l]);
         }
-        if (!std::isfinite(scale) || scale == 0.0)
+        pool.sum(trial_norm2);
+        if (!std::isfinite(trial_norm2) || trial_norm2 == 0.0)
         {
             return false;
         }
-        scale = 1.0 / std::sqrt(scale);
+        const double inv_norm = 1.0 / std::sqrt(trial_norm2);
         for (int l = 0; l < n; ++l)
         {
-            vecs[head][l] *= scale;
+            vecs[head][l] *= inv_norm;
         }
     }
     const double dep_floor = 1.0e-8; ///< empirical parameter: Gram-Schmidt dependence floor
     for (int pass = 0; pass < 2; ++pass)
     {
-        for (int k = against_from; k < against_to; ++k)
+        for (int k = 0; k < head; ++k)
         {
             std::complex<double> dot(0.0, 0.0);
             const std::vector<std::complex<double>> &vk = vecs[k];
@@ -115,6 +155,7 @@ bool orthogonalize(
             {
                 dot += std::conj(vk[l]) * vecs[head][l];
             }
+            pool.sum(dot);
             for (int l = 0; l < n; ++l)
             {
                 vecs[head][l] -= dot * vk[l];
@@ -126,8 +167,9 @@ bool orthogonalize(
     {
         nrm += std::norm(vecs[head][l]);
     }
+    pool.sum(nrm);
     nrm = std::sqrt(nrm);
-    if (nrm < dep_floor * std::sqrt(static_cast<double>(n)))
+    if (!std::isfinite(nrm) || nrm < dep_floor * std::sqrt(static_cast<double>(pool_npw)))
     {
         return false;
     }
@@ -151,34 +193,53 @@ int DFPT_NSCF::lowest_eigpairs(
     std::vector<double> &eig)
 {
     ModuleBase::TITLE("DFPT_NSCF", "lowest_eigpairs");
-    ModuleBase::timer::start("DFPT_NSCF", "lowest_eigpairs");
+    ModuleBase::timer::Scope timer("DFPT_NSCF", "lowest_eigpairs");
     const int n = hop.dimension();
-    // Tight residuals are small by construction; dependence is relative
-    // to the candidate norm. Preserve historical arithmetic at 1e-5.
-    const bool relative_dependence = eig_tol < 1e-8;
-    const bool dbg = (std::getenv("DFPT_NSCF_DEBUG") != nullptr);
+    const DFPT_Pool pool = hop.pw_pool();
+    const double dep_limit = 1.e-8;
+    const bool scale_trial = eig_tol < dep_limit;
+    const bool trace = std::getenv("DFPT_NSCF_DEBUG") != nullptr;
+    const bool dbg = pool.any(trace);
     psi.clear();
     eig.clear();
-    if (n <= 0 || nwant <= 0 || nwant > n || static_cast<int>(precond.size()) != n || max_iter <= 0)
+    const int pool_npw = pool.pw_count(n);
+    const int bands = pool.max(nwant);
+    const int iter_limit = pool.max(max_iter);
+    const double tolerance = pool.max(eig_tol);
+    const bool same_solve = bands == nwant && iter_limit == max_iter && tolerance == eig_tol;
+    const bool valid_pw = n >= 0 && precond.size() == static_cast<std::size_t>(n);
+    const bool valid_tol = std::isfinite(eig_tol) && eig_tol > 0;
+    const bool valid_bands = nwant > 0 && nwant <= pool_npw;
+    bool invalid = !same_solve || !valid_pw || !valid_tol || !valid_bands || max_iter <= 0;
+    for (const double kinetic : precond)
     {
-        ModuleBase::timer::end("DFPT_NSCF", "lowest_eigpairs");
+        invalid = invalid || !std::isfinite(kinetic);
+    }
+    if (pool.any(invalid))
+    {
         return -1;
     }
 
-    // subspace cap: a generous multiple of nwant bounds the zheev cost;
-    // a hard restart (compressing to the current Ritz block) discards the
-    // accumulated search directions and stalls the convergence short of
-    // tight thresholds, so the cap is large enough that most problems
-    // converge inside one window
-    const int subspace_cap = nwant * 8 + 32;
-    const int m_cap = std::min(n, subspace_cap);
+    // Keep the Davidson window large enough for clustered bands. The LAPACK
+    // connector indexes the transposed m x m block with signed int products.
+    const long long subspace_factor = 8;
+    const int spare_vectors = 32;
+    const long long window = subspace_factor * nwant + spare_vectors;
+    const int m_cap = static_cast<int>(std::min<long long>(pool_npw, window));
+    if (m_cap > std::numeric_limits<int>::max() / m_cap)
+    {
+        return -1;
+    }
 
     // initial guess: deterministic pseudo-random vectors filtered by the
     // kinetic preconditioner (high-|G| damping), then orthonormalized;
     // the fixed seed keeps runs reproducible for the reference tests
     std::vector<std::vector<std::complex<double>>> basis;
     basis.reserve(m_cap);
-    std::mt19937 gen(20261125u);
+    // Distinct streams prevent identical shards in degenerate eigenspaces.
+    const unsigned int seed = 20261125u;
+    const unsigned int pw_seed = seed + static_cast<unsigned int>(pool.rank());
+    std::mt19937 gen(pw_seed);
     std::uniform_real_distribution<double> uni(-1.0, 1.0);
     for (int m = 0; m < nwant; ++m)
     {
@@ -191,56 +252,55 @@ int DFPT_NSCF::lowest_eigpairs(
             v[l] = std::complex<double>(re / pc, im / pc);
         }
         basis.push_back(std::move(v));
-        if (!orthogonalize(basis, m, 0, m, n, relative_dependence))
+        if (!orthogonalize(basis, m, n, pool_npw, pool, scale_trial))
         {
             // degenerate initial draw (not expected with random data);
             // redraw with a fresh batch of randoms instead
             for (int l = 0; l < n; ++l)
             {
                 const double pc = precond[l] > 1.0 ? std::sqrt(precond[l]) : 1.0;
-                basis[m][l] = std::complex<double>(uni(gen) / pc, uni(gen) / pc);
+                const double re = uni(gen) / pc;
+                const double im = uni(gen) / pc;
+                basis[m][l] = std::complex<double>(re, im);
             }
-            orthogonalize(basis, m, 0, m, n, relative_dependence);
+            if (!orthogonalize(basis, m, n, pool_npw, pool, scale_trial))
+            {
+                return -2;
+            }
         }
     }
 
     std::vector<std::vector<std::complex<double>>> wspace;
-    int used = 0;
-    bool converged = false;
-    // progressive tightening: the compressed-restart limit cycle can pin
-    // the residuals just above a one-shot target, so the tolerance starts
-    // loose and steps down once met; every intermediate level is reachable
-    // inside the window cycle
-    double cur_tol = 1.0e-3; ///< empirical parameter: initial residual target
-    for (int outer = 0; outer < max_iter && !converged; ++outer)
+    // Tighten the intermediate target inside the restart window.
+    double cur_tol = 1.0e-3;
+    int status = 0;
+    for (int outer = 0;; ++outer)
     {
+        // An expansion leaves existing H V columns unchanged. A restart discards them.
         const int m = static_cast<int>(basis.size());
-        used = outer + 1;
-        // W = H V
-        wspace.assign(m, std::vector<std::complex<double>>());
-        for (int j = 0; j < m; ++j)
+        const int applied = static_cast<int>(wspace.size());
+        wspace.resize(m);
+        for (int j = applied; j < m; ++j)
         {
-            wspace[j].assign(n, std::complex<double>(0.0, 0.0));
-            hop.apply(basis[j].data(), wspace[j].data());
+            wspace[j].resize(n);
+            const std::complex<double> *psi_g = basis[j].data();
+            std::complex<double> *hpsi_g = wspace[j].data();
+            hop.apply(psi_g, hpsi_g);
         }
-        // small hermitian eigenproblem M = V^dagger W
-        ModuleBase::ComplexMatrix mat(m, m, true);
-        hermitian_project(basis, wspace, n, m, mat);
-        std::vector<double> theta(m, 0.0);
-        std::vector<std::complex<double>> work(2 * m + 10);
-        std::vector<double> rwork(3 * m + 10);
-        int info = 0;
-        LapackConnector::zheev(
-            'V', 'U', m, mat, m, theta.data(), work.data(), static_cast<int>(work.size()), rwork.data(), &info);
-        if (info != 0)
+        const bool zero_fill = false;
+        ModuleBase::ComplexMatrix mat(m, m, zero_fill);
+        project_h(basis, wspace, n, m, mat, pool);
+        std::vector<double> theta(m);
+        if (!solve_ritz(mat, theta, pool))
         {
-            ModuleBase::timer::end("DFPT_NSCF", "lowest_eigpairs");
             return -2;
         }
         if (dbg)
         {
             std::cout << "NSCF outer=" << outer << " m=" << m << " theta:";
-            for (int j = 0; j < std::min(m, nwant + 2); ++j)
+            const int report_bands = nwant + 2;
+            const int printed = std::min(m, report_bands);
+            for (int j = 0; j < printed; ++j)
             {
                 std::cout << " " << theta[j];
             }
@@ -255,42 +315,48 @@ int DFPT_NSCF::lowest_eigpairs(
                     {
                         dot += std::conj(basis[a][l]) * basis[b][l];
                     }
+                    pool.sum(dot);
                     worst = std::max(worst, std::abs(dot));
                 }
             }
             std::cout << "NSCF basis worst off-diag overlap = " << worst << std::endl;
         }
-        // Ritz vectors of the wanted block
         std::vector<std::vector<std::complex<double>>> ritz;
         combine(basis, mat, n, m, nwant, ritz);
-        // residuals res_j = W s_j - theta_j * psi_j (see the combine()
-        // note: the round-trip needs no conjugation)
-        std::vector<std::vector<std::complex<double>>> res(nwant);
-        converged = true;
+        // On exhaustion return the final Ritz pairs from the expanded subspace.
+        if (outer == max_iter)
+        {
+            status = max_iter;
+            psi.swap(ritz);
+            theta.resize(nwant);
+            eig.swap(theta);
+            break;
+        }
+
+        // Reduce one block of squared residual norms for all requested bands.
+        std::vector<std::vector<std::complex<double>>> res;
+        combine(wspace, mat, n, m, nwant, res);
+        std::vector<double> residual2(nwant);
         for (int j = 0; j < nwant; ++j)
         {
-            res[j].assign(n, std::complex<double>(0.0, 0.0));
-            for (int k = 0; k < m; ++k)
-            {
-                const std::complex<double> sk = mat(k, j);
-                const std::vector<std::complex<double>> &wk = wspace[k];
-                for (int l = 0; l < n; ++l)
-                {
-                    res[j][l] += sk * wk[l];
-                }
-            }
             for (int l = 0; l < n; ++l)
             {
                 res[j][l] -= theta[j] * ritz[j][l];
+                residual2[j] += std::norm(res[j][l]);
             }
-            double rn = 0.0;
-            for (int l = 0; l < n; ++l)
+        }
+        double *norms = residual2.data();
+        pool.sum(norms, nwant);
+        bool converged = true;
+        for (int j = 0; j < nwant; ++j)
+        {
+            if (!std::isfinite(residual2[j]))
             {
-                rn += std::norm(res[j][l]);
+                return -2;
             }
-            rn = std::sqrt(rn);
-            const double scale = std::max(1.0, std::fabs(theta[j]));
-            if (rn > cur_tol * scale)
+            const double magnitude = std::fabs(theta[j]);
+            const double scale = std::max(1.0, magnitude);
+            if (std::sqrt(residual2[j]) > cur_tol * scale)
             {
                 converged = false;
             }
@@ -299,59 +365,47 @@ int DFPT_NSCF::lowest_eigpairs(
         {
             if (cur_tol <= eig_tol)
             {
+                psi.swap(ritz);
+                theta.resize(nwant);
+                eig.swap(theta);
                 break;
             }
-            // met the intermediate level: step toward the final target
-            // and keep iterating
             const double tightened_tol = cur_tol / 10.0;
             cur_tol = std::max(eig_tol, tightened_tol);
-            converged = false;
         }
-        // expansion: preconditioned residuals, orthogonalized against the
-        // basis and each other; compress when at cap -- keeping a few
-        // suboptimal Ritz directions beyond the wanted block (their
-        // conjugate search history covers the near-threshold bands) and
-        // re-orthonormalizing the whole compressed basis: zheev in a
-        // numerically degenerate subspace returns Ritz vectors that are
-        // only approximately orthogonal, and the contamination compounds
-        // through the project matrices of later rounds
+        // Restart with four additional Ritz directions to retain nearby bands.
         if (m + nwant > m_cap)
         {
-            const int keep_count = nwant + 4;
+            wspace.clear();
+            const int extra_ritz = 4;
+            const int keep_count = nwant + extra_ritz;
             const int keep = std::min(m, keep_count);
             std::vector<std::vector<std::complex<double>>> keep_basis;
             combine(basis, mat, n, m, keep, keep_basis);
             for (int k = 1; k < keep; ++k)
             {
-                orthogonalize(keep_basis, k, 0, k, n, relative_dependence);
+                if (!orthogonalize(keep_basis, k, n, pool_npw, pool, scale_trial))
+                {
+                    return -2;
+                }
             }
-            // the compressed basis may have lost the faint components of
-            // symmetry blocks that the initial guess only touched through
-            // their random overlap; once those are purged, every future
-            // residual lives in the retained block and the frozen spectrum
-            // can never recover. Re-seeding keeps the search global.
+            // Reseed the compressed basis to recover components lost at restart.
             std::vector<std::complex<double>> t(n);
             for (int l = 0; l < n; ++l)
             {
-                t[l] = std::complex<double>(uni(gen), uni(gen));
+                const double im = uni(gen);
+                const double re = uni(gen);
+                t[l] = std::complex<double>(re, im);
             }
             keep_basis.push_back(std::move(t));
-            if (keep < n && orthogonalize(keep_basis, keep, 0, keep, n, relative_dependence))
+            if (keep == m_cap || !orthogonalize(keep_basis, keep, n, pool_npw, pool, scale_trial))
             {
-                basis = std::move(keep_basis);
-            }
-            else
-            {
-                // the reseed has no independent component (keep == n, the
-                // compressed basis already spans the full space) or it is
-                // linearly dependent: keeping either case would leave a
-                // rank-deficient basis with a spurious zero Ritz pair
                 keep_basis.pop_back();
-                basis = std::move(keep_basis);
             }
+            basis.swap(keep_basis);
         }
         int kept_count = 0;
-        for (int j = 0; j < nwant; ++j)
+        for (int j = 0; j < nwant && static_cast<int>(basis.size()) < m_cap; ++j)
         {
             std::vector<std::complex<double>> t(n);
             for (int l = 0; l < n; ++l)
@@ -361,13 +415,9 @@ int DFPT_NSCF::lowest_eigpairs(
                 const double use = std::fabs(denom) < floor_den ? (denom >= 0.0 ? floor_den : -floor_den) : denom;
                 t[l] = res[j][l] / use;
             }
-            if (static_cast<int>(basis.size()) >= n)
-            {
-                break; // the subspace already spans the whole space
-            }
             const int base = static_cast<int>(basis.size());
             basis.push_back(std::move(t));
-            const bool kept = orthogonalize(basis, base, 0, base, n, relative_dependence);
+            const bool kept = orthogonalize(basis, base, n, pool_npw, pool, scale_trial);
             if (dbg)
             {
                 std::cout << "NSCF   kept[" << j << "]=" << kept << std::endl;
@@ -383,7 +433,7 @@ int DFPT_NSCF::lowest_eigpairs(
                 ++kept_count;
             }
         }
-        if (kept_count == 0 && static_cast<int>(basis.size()) < n)
+        if (kept_count == 0 && static_cast<int>(basis.size()) < m_cap)
         {
             // every expansion direction lived inside the span (possible
             // when the preconditioner matches the operator structure);
@@ -392,62 +442,41 @@ int DFPT_NSCF::lowest_eigpairs(
             std::vector<std::complex<double>> t(n);
             for (int l = 0; l < n; ++l)
             {
-                t[l] = std::complex<double>(uni(gen), uni(gen));
+                const double im = uni(gen);
+                const double re = uni(gen);
+                t[l] = std::complex<double>(re, im);
             }
             const int base = static_cast<int>(basis.size());
             basis.push_back(std::move(t));
-            if (!orthogonalize(basis, base, 0, base, n, relative_dependence))
+            if (!orthogonalize(basis, base, n, pool_npw, pool, scale_trial))
             {
                 basis.pop_back();
             }
         }
     }
 
-    // final Rayleigh-Ritz on the surviving subspace
+    if (dbg)
     {
-        const int m = static_cast<int>(basis.size());
-        wspace.assign(m, std::vector<std::complex<double>>());
-        for (int j = 0; j < m; ++j)
+        for (int j = 0; j < nwant; ++j)
         {
-            wspace[j].assign(n, std::complex<double>(0.0, 0.0));
-            hop.apply(basis[j].data(), wspace[j].data());
-        }
-        ModuleBase::ComplexMatrix mat(m, m, true);
-        hermitian_project(basis, wspace, n, m, mat);
-        std::vector<double> theta(m, 0.0);
-        std::vector<std::complex<double>> work(2 * m + 10);
-        std::vector<double> rwork(3 * m + 10);
-        int info = 0;
-        LapackConnector::zheev(
-            'V', 'U', m, mat, m, theta.data(), work.data(), static_cast<int>(work.size()), rwork.data(), &info);
-        if (info != 0)
-        {
-            ModuleBase::timer::end("DFPT_NSCF", "lowest_eigpairs");
-            return -2;
-        }
-        psi.assign(nwant, std::vector<std::complex<double>>());
-        combine(basis, mat, n, m, nwant, psi);
-        eig.assign(theta.begin(), theta.begin() + nwant);
-        if (dbg)
-        {
-            for (int j = 0; j < nwant; ++j)
+            double nrm = 0.0;
+            std::vector<std::complex<double>> hp(n, std::complex<double>(0.0, 0.0));
+            const std::complex<double> *psi_g = psi[j].data();
+            std::complex<double> *hpsi_g = hp.data();
+            hop.apply(psi_g, hpsi_g);
+            std::complex<double> hv(0.0, 0.0);
+            for (int l = 0; l < n; ++l)
             {
-                double nrm = 0.0;
-                std::vector<std::complex<double>> hp(n, std::complex<double>(0.0, 0.0));
-                hop.apply(psi[j].data(), hp.data());
-                std::complex<double> hv(0.0, 0.0);
-                for (int l = 0; l < n; ++l)
-                {
-                    nrm += std::norm(psi[j][l]);
-                    hv += std::conj(psi[j][l]) * hp[l];
-                }
-                std::cout << "NSCF final psi[" << j << "] norm=" << std::sqrt(nrm) << " <psi|H|psi>=" << hv.real()
-                          << " theta=" << theta[j] << std::endl;
+                nrm += std::norm(psi[j][l]);
+                hv += std::conj(psi[j][l]) * hp[l];
             }
+            pool.sum(nrm);
+            pool.sum(hv);
+            std::cout << "NSCF final psi[" << j << "] norm=" << std::sqrt(nrm) << " <psi|H|psi>=" << hv.real()
+                      << " theta=" << eig[j] << std::endl;
         }
     }
-    ModuleBase::timer::end("DFPT_NSCF", "lowest_eigpairs");
-    return converged ? 0 : used;
+    return status;
 }
 
 } // namespace ModuleDFPT

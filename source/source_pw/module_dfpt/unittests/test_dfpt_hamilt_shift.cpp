@@ -458,10 +458,11 @@ TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
     const ModuleBase::Vector3<double> q_frac(0, 0, 1e-8);
     const ModuleBase::Vector3<double> q_cart = q_frac * rho.G;
     const ModuleBase::Vector3<double> kq_cart = shifted_k * rho.G + q_cart;
-    op.set_context(q_cart, ik);
+    const int capacity = op.try_context(q_cart, ik);
     const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
     const int npw = op.dimension();
     const int pool_npw = pool.sum(npw);
+    EXPECT_EQ(capacity, pool_npw);
     ASSERT_GT(pool_npw, 0);
     const ModuleBase::Vector3<double> kq = basis.get_kplusq();
     EXPECT_EQ(kq, kq_cart);

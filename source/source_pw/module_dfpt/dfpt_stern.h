@@ -42,6 +42,8 @@ class DFPT_Stern
         virtual ~LinearOperator() = default;
         /// Local G count. Empty shards still participate in collective actions.
         virtual int dimension() const = 0;
+        /// Analytic operators are local. Distributed Davidson follows the operator's PW pool.
+        virtual DFPT_Pool pw_pool() const { return DFPT_Pool(); }
         virtual void apply(const std::complex<double> *x, std::complex<double> *y) const = 0;
     };
 

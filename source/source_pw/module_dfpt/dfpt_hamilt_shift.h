@@ -2,6 +2,7 @@
 #define DFPT_HAMILT_SHIFT_H
 
 #include "dfpt_kq_basis.h"
+#include "dfpt_pool.h"
 #include "dfpt_stern.h"
 #include "source_base/vector3.h"
 
@@ -54,6 +55,9 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     /// Fix the (k, q) context and cache the k+q projector set; the
     /// eigenvalue shift (Ry) is set per solve through set_shift.
     void set_context(const ModuleBase::Vector3<double> &q_cart, int k_idx);
+    /// For NSCF, return the PW count over the pool, or zero with no bound basis.
+    int try_context(const ModuleBase::Vector3<double> &q_cart, int k_idx);
+    DFPT_Pool pw_pool() const override;
     void set_shift(double shift);
     int dimension() const override;
 

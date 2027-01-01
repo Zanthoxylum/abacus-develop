@@ -15,6 +15,7 @@
 #include <cmath>
 #include <complex>
 #include <gtest/gtest.h>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -177,6 +178,32 @@ TEST(DFPTNscfTest, DegeneratePairConvergesWithOrthogonalOutput)
             EXPECT_NEAR(0.0, std::abs(dot), 1e-8);
         }
     }
+}
+
+TEST(DFPTNscfTest, InvalidKineticDiagonalClearsPairsAndAllowsRetry)
+{
+    const std::vector<double> diagonal = {-1.0, 0.5};
+    const DiagonalOperator hamiltonian(diagonal);
+    const int bands = 2;
+    const int max_iter = 20;
+    const double eig_tol = 1.0e-10;
+    std::vector<double> kinetic = approx_precond(diagonal);
+    std::vector<std::vector<std::complex<double>>> states(bands);
+    std::vector<double> energies = diagonal;
+    const double saved = kinetic.back();
+    kinetic.back() = std::numeric_limits<double>::quiet_NaN();
+    const int failed =
+        ModuleDFPT::DFPT_NSCF::lowest_eigpairs(hamiltonian, kinetic, bands, max_iter, eig_tol, states, energies);
+    EXPECT_LT(failed, 0);
+    EXPECT_TRUE(states.empty());
+    EXPECT_TRUE(energies.empty());
+    kinetic.back() = saved;
+    const int retried =
+        ModuleDFPT::DFPT_NSCF::lowest_eigpairs(hamiltonian, kinetic, bands, max_iter, eig_tol, states, energies);
+    ASSERT_EQ(retried, 0);
+    ASSERT_EQ(energies.size(), diagonal.size());
+    EXPECT_NEAR(energies.front(), diagonal.front(), eig_tol);
+    EXPECT_NEAR(energies.back(), diagonal.back(), eig_tol);
 }
 
 TEST(DFPTNscfTest, DeterministicAcrossCalls)

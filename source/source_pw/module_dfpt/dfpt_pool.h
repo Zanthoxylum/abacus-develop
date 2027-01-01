@@ -5,6 +5,7 @@
 #include "source_base/parallel_cell.h"
 #endif
 #include <complex>
+#include <cstddef>
 #include <vector>
 
 namespace ModulePW
@@ -24,6 +25,8 @@ class DFPT_Pool
     DFPT_Pool() = default;
     explicit DFPT_Pool(const ModulePW::PW_Basis &basis);
 
+    /// Total plane waves, or -1 for a negative shard or a count outside the int range.
+    int pw_count(int npw_local) const;
     int rank() const;
     int size() const;
     bool any(bool failed) const;
@@ -37,6 +40,7 @@ class DFPT_Pool
     /// All ranks supply the same number of coefficients in the same order.
     /// A nonzero count requires a valid buffer. Counts are nonnegative.
     void sum(double *coeffs, int count) const;
+    void sum(std::complex<double> *coeffs, std::size_t count) const;
     void sum(std::vector<std::complex<double>> &overlaps) const;
 
   private:
