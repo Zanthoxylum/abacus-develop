@@ -186,7 +186,7 @@ class DFPT_PW::Impl
         int a,
         int nbands,
         std::vector<std::vector<std::complex<double>>> &vel) const;
-    void vel_nl_per_atom(
+    bool vel_nl_per_atom(
         int ik,
         int a,
         int it,
@@ -201,13 +201,14 @@ class DFPT_PW::Impl
         int lin_max,
         double lin_thr,
         std::vector<std::vector<std::vector<std::complex<double>>>> &yvec);
+    bool has_position(int axis) const;
     ResponseResult efield_per_band_solve(
         int ik,
         int a,
         int nbands,
         int lin_max,
         double lin_thr,
-        const std::vector<std::vector<std::vector<std::complex<double>>>> &yr,
+        const DFPT_PW_Data::DpsiView &yr,
         const std::vector<std::vector<std::complex<double>>> &dv_sc);
     void stash_dpsi_efield(
         int q_idx,

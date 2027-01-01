@@ -20,8 +20,6 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
-// per-file self-contained fixture (gtest style): owns its objects and
-// calls the dfpt_test free-function utilities; Gamma-only
 class DFPTQ0SerialTest : public ::testing::Test
 {
   protected:
@@ -201,6 +199,12 @@ TEST_F(DFPTQ0SerialTest, ComputeEpsScfSyntheticStash)
     pw_wfc_.npwk_max = npw_max;
     ASSERT_TRUE(q0_.compute_eps(wg, data_));
 
+    const double volume = ucell_.omega;
+    ucell_.omega = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(q0_.compute_eps(wg, data_));
+    EXPECT_EQ(data_.get_dielectric().nr, 0);
+    ucell_.omega = volume;
+    ASSERT_TRUE(q0_.compute_eps(wg, data_));
     const int field_z = 2;
     std::vector<std::vector<std::vector<std::complex<double>>>> field = data_.get_dpsi_efield(field_z);
     field[0][0].pop_back();

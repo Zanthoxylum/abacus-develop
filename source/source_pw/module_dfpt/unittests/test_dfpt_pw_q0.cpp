@@ -30,6 +30,23 @@ TEST_F(DFPTResponseTest, ElectricFieldRejectsAnUnqualifiedInnerSolve)
     EXPECT_TRUE(data().get_dpsi_efield(0).empty());
 }
 
+TEST_F(DFPTResponseTest, ElectricFieldRejectsTruncatedPositionBeforeCg)
+{
+    const int gamma = 0;
+    const int field_x = 0;
+    const DFPT_PW::ResponseResult position = impl().solve_pos_resp(gamma);
+    ASSERT_TRUE(position.ok);
+    std::vector<std::vector<std::vector<std::complex<double>>>> pos_x = data().get_pos_resp(field_x);
+    ASSERT_FALSE(pos_x.empty());
+    ASSERT_FALSE(pos_x.front().empty());
+    ASSERT_FALSE(pos_x.front().front().empty());
+    pos_x.front().front().pop_back();
+    data().set_pos_resp(field_x, pos_x);
+    const DFPT_PW::ResponseResult field = impl().solve_efield_resp(gamma);
+    expect_failure(field, "reason=InvalidInput missing response leg");
+    EXPECT_TRUE(data().get_dpsi_efield(field_x).empty());
+}
+
 TEST_F(DFPTResponseTest, ElectricFieldRejectsOuterBudgetExhaustion)
 {
     ASSERT_TRUE(impl().solve_pos_resp(0).ok);
@@ -43,10 +60,15 @@ TEST_F(DFPTResponseTest, JointElectricFieldConvergesWithAdequateBudgets)
 {
     ASSERT_TRUE(impl().solve_pos_resp(0).ok);
     prepare_joint_response();
+    const int gamma = 0;
+    const std::vector<std::complex<double>> previous_core(rho_.npw, {1.0, -0.5});
+    data().set_drhoc_g(gamma, previous_core);
     testing::internal::CaptureStdout();
     const DFPT_PW::ResponseResult result = run_gamma_field();
     const std::string trace = testing::internal::GetCapturedStdout();
     ASSERT_TRUE(result.ok) << result.message;
+    // A fixed-ion field must leave the cached displacement response alone.
+    EXPECT_EQ(data().get_drhoc_g(gamma), previous_core);
     EXPECT_NE(trace.find("DFPT efield orbit iter=1 residual="), std::string::npos);
     EXPECT_LT(result.residual, 1e-6);
 }

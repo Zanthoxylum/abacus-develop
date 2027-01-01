@@ -72,6 +72,8 @@ class DFPT_Q0
         ModulePW::PW_Basis_K *pw_wfc,
         DFPT_Pert *pert);
 
+    /// Both contractions are collective on the bound wavefunction pool.
+    /// The k mesh, weights, cell and symmetry are replicated. G lists are local.
     /// SCF dielectric tensor (QE dielec.f90 form):
     ///   eps = 1 - (16 pi / Omega) sum_k wg sum_v Re <Y^a_v|dpsi^E,b_v>
     /// consuming the converged E-field responses dpsi_efield and the bare
@@ -116,11 +118,17 @@ class DFPT_Q0
     /// partial tensor under a cartesian rotation
     static void rotate_tensor(const ModuleBase::Matrix3 &r, const ModuleBase::matrix &chi, double (&chi_rot)[9]);
 
-    /// Check the k mesh and plane-wave bounds before projection or contraction.
+    /// Collectively check the k mesh and plane-wave bounds before projection or contraction.
     /// The dielectric contraction needs no ground-state wavefunction coefficients.
     bool valid_basis(const ModuleBase::matrix &wg, const psi::Psi<std::complex<double>> *states) const;
 
   private:
+    bool electronic_chi(
+        const ModuleBase::matrix &wg,
+        const DFPT_PW_Data &response,
+        bool electric_field,
+        ModuleBase::matrix &chi);
+
     UnitCell *ucell_ = nullptr;
     ModulePW::PW_Basis *pw_rho_ = nullptr;
     ModulePW::PW_Basis_K *pw_wfc_ = nullptr;

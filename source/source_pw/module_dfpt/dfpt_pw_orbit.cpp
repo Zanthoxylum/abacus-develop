@@ -119,14 +119,9 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_orbit_mode(
     const int nbands = gs_psi_.get_nbands();
     const int lin_max = data_.get_lin_max_iter();
     const double lin_thr = data_.get_lin_conv_thr();
-    std::vector<std::vector<std::vector<Complex>>> position;
-    if (electric_field)
+    if (electric_field && !has_position(mode))
     {
-        position = data_.get_pos_resp(mode);
-        if (static_cast<int>(position.size()) != nk)
-        {
-            return ResponseResult::failure("missing position-response legs");
-        }
+        return ResponseResult::failure("missing position-response legs");
     }
     for (int ik = 0; ik < nk; ++ik)
     {
@@ -149,6 +144,7 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_orbit_mode(
         pert_.apply_vr(q_idx, ik, potential, gs_psi_, q_cart, induced);
         if (electric_field)
         {
+            const DFPT_PW_Data::DpsiView position = data_.position_leg(mode);
             const ResponseResult field = efield_per_band_solve(ik, mode, nbands, lin_max, lin_thr, position, induced);
             if (!field.ok)
             {

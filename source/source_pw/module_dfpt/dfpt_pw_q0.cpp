@@ -1,16 +1,6 @@
-// ============================================================
-// DFPT_PW::Impl::solve_pos_resp and solve_efield_resp
-// implementations (q=0 legs). The position response Y^a solves the
-// velocity-form commutator Sternheimer equation (Giannozzi et al.
-// 1991 QE dvpsi_e), and the e-field SCF response reuses the shared
-// Impl::assemble_v_sc from dfpt_pw_solve.cpp. Both large drivers
-// are split into small private helpers so the new translation unit
-// stays well under the coding-rule 500-line budget and each helper
-// function remains under cyclomatic complexity 10.
-// ============================================================
-
 #include "dfpt_pw_impl.h"
 
+#include "dfpt_pool.h"
 #include "dfpt_pw_data.h"
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
@@ -48,7 +38,7 @@ void DFPT_PW::Impl::vel_diag_part(
     }
 }
 
-void DFPT_PW::Impl::vel_nl_per_atom(
+bool DFPT_PW::Impl::vel_nl_per_atom(
     int ik,
     int a,
     int it,
@@ -59,9 +49,17 @@ void DFPT_PW::Impl::vel_nl_per_atom(
 {
     const pseudo &ncpp = ucell_->atoms[it].ncpp;
     const int nh = ncpp.nh;
+    const DFPT_Pool pool(*pw_wfc_);
+    const int channels = pool.max(nh);
+    const int bands = pool.max(nbands);
+    const bool invalid = nh < 0 || nh != channels || nbands != bands;
+    if (pool.any(invalid))
+    {
+        return false;
+    }
     if (nh == 0)
     {
-        return;
+        return true;
     }
     const int npwk = pw_wfc_->npwk[ik];
     // projector -> (radial beta index, m channel) table
@@ -83,38 +81,33 @@ void DFPT_PW::Impl::vel_nl_per_atom(
     }
     std::vector<std::vector<std::complex<double>>> vkb;
     pert_.build_vkb(it, ia, gk, vkb);
-    // becp_b[mu] = <vkb_mu|psi_b>
-    std::vector<std::vector<std::complex<double>>> becp(nbands);
-    for (int b = 0; b < nbands; ++b)
-    {
-        becp[b].assign(nh, std::complex<double>(0.0, 0.0));
-        for (int mu = 0; mu < nh; ++mu)
-        {
-            for (int ig = 0; ig < npwk; ++ig)
-            {
-                becp[b][mu] += std::conj(vkb[mu][ig]) * gs_psi_(ik, b, ig);
-            }
-        }
-    }
     std::vector<std::vector<std::complex<double>>> dvkb;
     pert_.build_vkb_dk(it, ia, a, gk, vkb, dvkb);
-    // dbecp_b[mu] = <dvkb_mu|psi_b>
-    std::vector<std::vector<std::complex<double>>> dbecp(nbands);
+    // The two bra overlaps extend over the whole pool. Pack all channels
+    // and bands together, while keeping the ket coefficients local.
+    const size_t block = static_cast<size_t>(nh) * nbands;
+    const size_t pairs = 2 * block;
+    std::vector<std::complex<double>> overlaps(pairs);
     for (int b = 0; b < nbands; ++b)
     {
-        dbecp[b].assign(nh, std::complex<double>(0.0, 0.0));
+        const size_t offset = static_cast<size_t>(b) * nh;
         for (int mu = 0; mu < nh; ++mu)
         {
+            const size_t channel = offset + mu;
             for (int ig = 0; ig < npwk; ++ig)
             {
-                dbecp[b][mu] += std::conj(dvkb[mu][ig]) * gs_psi_(ik, b, ig);
+                const std::complex<double> psi_g = gs_psi_(ik, b, ig);
+                overlaps[channel] += std::conj(vkb[mu][ig]) * psi_g;
+                overlaps[block + channel] += std::conj(dvkb[mu][ig]) * psi_g;
             }
         }
     }
+    pool.sum(overlaps);
     // dV_nl/dk_a|psi_b> = sum_mu |dvkb_mu> (D becp_b)_mu
     //                              + |vkb_mu> (D dbecp_b)_mu
     for (int b = 0; b < nbands; ++b)
     {
+        const size_t offset = static_cast<size_t>(b) * nh;
         for (int mu = 0; mu < nh; ++mu)
         {
             std::complex<double> out_b(0.0, 0.0);
@@ -126,8 +119,8 @@ void DFPT_PW::Impl::vel_nl_per_atom(
                     continue;
                 }
                 const double dij = ncpp.dion(mu_ib[mu], mu_ib[nu]);
-                out_b += dij * becp[b][nu];
-                in_b += dij * dbecp[b][nu];
+                out_b += dij * overlaps[offset + nu];
+                in_b += dij * overlaps[block + offset + nu];
             }
             for (int ig = 0; ig < npwk; ++ig)
             {
@@ -135,6 +128,7 @@ void DFPT_PW::Impl::vel_nl_per_atom(
             }
         }
     }
+    return true;
 }
 
 DFPT_PW::ResponseResult DFPT_PW::Impl::pos_per_band_solve(
@@ -150,16 +144,19 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::pos_per_band_solve(
     const int npwk = pw_wfc_->npwk[ik];
     std::vector<std::vector<std::complex<double>>> vel(nbands);
     vel_diag_part(ik, a, nbands, vel);
+    std::vector<ModuleBase::Vector3<double>> gk(npwk);
+    for (int ig = 0; ig < npwk; ++ig)
+    {
+        gk[ig] = pw_wfc_->getgpluskcar(ik, ig);
+    }
     for (int it = 0; it < ucell_->ntype; ++it)
     {
         for (int ia = 0; ia < ucell_->atoms[it].na; ++ia)
         {
-            std::vector<ModuleBase::Vector3<double>> gk(npwk);
-            for (int ig = 0; ig < npwk; ++ig)
+            if (!vel_nl_per_atom(ik, a, it, ia, nbands, gk, vel))
             {
-                gk[ig] = pw_wfc_->getgpluskcar(ik, ig);
+                return ResponseResult::failure("Inconsistent nonlocal velocity projector dimensions");
             }
-            vel_nl_per_atom(ik, a, it, ia, nbands, gk, vel);
         }
     }
     // solve (H - eps_v) Y = -(i/tpiba) vel for every occupied band
@@ -189,33 +186,64 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::pos_per_band_solve(
     return ResponseResult::success();
 }
 
+bool DFPT_PW::Impl::has_position(int axis) const
+{
+    const DFPT_Pool pool(*pw_wfc_);
+    const DFPT_PW_Data::DpsiView position = data_.position_leg(axis);
+    const int nk = gs_psi_.get_nk();
+    const int nbands = gs_psi_.get_nbands();
+    const bool missing = !position.has_shape(nk, nbands);
+    return !pool.any(missing);
+}
+
 DFPT_PW::ResponseResult DFPT_PW::Impl::efield_per_band_solve(
     int ik,
     int a,
     int nbands,
     int lin_max,
     double lin_thr,
-    const std::vector<std::vector<std::vector<std::complex<double>>>> &yr,
+    const DFPT_PW_Data::DpsiView &yr,
     const std::vector<std::vector<std::complex<double>>> &dv_sc)
 {
+    // Report the first incomplete occupied band before anyone enters CG.
+    const DFPT_Pool pool(*pw_wfc_);
+    const size_t npw_k = pw_wfc_->npwk[ik];
+    const bool field_bands = static_cast<int>(dv_sc.size()) == nbands;
+    int bands_left = 0;
     for (int ib = 0; ib < nbands; ++ib)
     {
         if (!dfpt_band_occupied(wg_, ik, ib))
         {
             continue;
         }
-        if (static_cast<int>(yr[ik].size()) != nbands || yr[ik][ib].empty() ||
-            static_cast<int>(dv_sc.size()) != nbands || yr[ik][ib].size() != dv_sc[ib].size())
+        const std::vector<std::complex<double>> *pos_g = yr.band(ik, ib);
+        const bool pos_ok = pos_g && pos_g->size() == npw_k;
+        const bool field_ok = field_bands && dv_sc[ib].size() == npw_k;
+        if (!pos_ok || !field_ok)
         {
-            const std::string context = response_context("efield_inner", ik, ib, a);
-            const std::string message =
-                "DFPT response failure: " + context + " reason=InvalidInput missing response leg";
-            return ResponseResult::failure(message);
+            bands_left = nbands - ib;
+            break;
         }
-        std::vector<std::complex<double>> rhs(yr[ik][ib].size());
+    }
+    const int pool_left = pool.max(bands_left);
+    if (pool_left > 0)
+    {
+        const int ib = nbands - pool_left;
+        const std::string context = response_context("efield_inner", ik, ib, a);
+        const std::string message = "DFPT response failure: " + context + " reason=InvalidInput missing response leg";
+        return ResponseResult::failure(message);
+    }
+    for (int ib = 0; ib < nbands; ++ib)
+    {
+        if (!dfpt_band_occupied(wg_, ik, ib))
+        {
+            continue;
+        }
+        const std::vector<std::complex<double>> &pos_g = *yr.band(ik, ib);
+        std::vector<std::complex<double>> rhs(pos_g.size());
         for (size_t i = 0; i < rhs.size(); ++i)
         {
-            rhs[i] = -(yr[ik][ib][i] + dv_sc[ib][i]);
+            rhs[i] = -(pos_g[i] + dv_sc[ib][i]);
         }
         std::vector<std::complex<double>> dpsi_out;
         const ResponseResult result = solve_linear_response("efield_inner", ik, ib, a, lin_max, lin_thr, rhs, dpsi_out);
@@ -331,11 +359,11 @@ DFPT_PW::ResponseResult DFPT_PW::Impl::solve_efield_resp(int q_idx)
 
     for (int a = 0; a < 3; ++a)
     {
-        const std::vector<std::vector<std::vector<std::complex<double>>>> yr = data_.get_pos_resp(a);
-        if (static_cast<int>(yr.size()) != nk)
+        if (!has_position(a))
         {
             return ResponseResult::failure("Missing position-response legs before electric-field solve");
         }
+        const DFPT_PW_Data::DpsiView yr = data_.position_leg(a);
         rho_.reset_mixing(q_idx);
         data_.set_drho_g(q_idx, 0, std::vector<std::complex<double>>(npw, std::complex<double>(0.0, 0.0)));
         bool converged = false;

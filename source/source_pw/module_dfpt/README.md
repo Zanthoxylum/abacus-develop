@@ -74,6 +74,14 @@ electric-field directions together. Each self-consistent iteration:
    the correct displacement's NLCC core response for each potential.
 5. Mixes the joint vector and checks its relative input/output residual.
 
+For polar response, each wavefunction pool sums the nonlocal velocity
+overlaps before applying the projectors. Each rank contracts only its
+local plane waves and distributes the result over the k star. The pool
+then sums nine dielectric entries or nine entries per atom for the Born
+charges in one batch. The identity and ionic diagonals are added once
+after the sum. A rank with no local waves still joins the reductions.
+These internal contractions do not change MPI launch restrictions.
+
 The joint solver respects `dfpt_mix_type`, `dfpt_mix_beta`, `dfpt_conv_thr` and
 `dfpt_max_iter`. An unconverged joint response stops the calculation instead of
 being marked converged. The existing full-mesh solver and Gamma ground-state

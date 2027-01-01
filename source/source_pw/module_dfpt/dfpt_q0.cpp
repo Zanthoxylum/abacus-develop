@@ -1,11 +1,14 @@
 #include "dfpt_q0.h"
 
+#include "dfpt_pool.h"
 #include "source_base/timer.h"
 #include "source_base/tool_title.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <vector>
 
 namespace ModuleDFPT
@@ -14,32 +17,8 @@ namespace ModuleDFPT
 namespace
 {
 
-/// element accessor for ModuleBase::Matrix3 (row i, column j); the public
-/// interface only exposes the named e11..e33 members
-inline double me(const ModuleBase::Matrix3 &m, int i, int j)
-{
-    switch (3 * i + j)
-    {
-    case 0:
-        return m.e11;
-    case 1:
-        return m.e12;
-    case 2:
-        return m.e13;
-    case 3:
-        return m.e21;
-    case 4:
-        return m.e22;
-    case 5:
-        return m.e23;
-    case 6:
-        return m.e31;
-    case 7:
-        return m.e32;
-    default:
-        return m.e33;
-    }
-}
+const int axes = 3;
+const int tensor_size = axes * axes;
 
 /// folded fractional equality with the lattice periodicity absorbed
 inline bool folded_equal(double a, double b, double tol)
@@ -168,6 +147,11 @@ bool add_chi_column(
     }
     for (int ik = 0; ik < wg.nr; ++ik)
     {
+        // Reuse the same k-resolved storage for successive atoms.
+        for (int a = 0; a < axes; ++a)
+        {
+            chi_k[ik](a, idir) = 0.0;
+        }
         const int npw_k = wfc.npwk[ik];
         for (int ib = 0; ib < wg.nc; ++ib)
         {
@@ -180,7 +164,7 @@ bool add_chi_column(
             {
                 return false;
             }
-            for (int a = 0; a < 3; ++a)
+            for (int a = 0; a < axes; ++a)
             {
                 const std::vector<std::complex<double>> &pos_g = *pos[a].band(ik, ib);
                 // Re(conj(Y) * dpsi) = Re(Y) Re(dpsi) + Im(Y) Im(dpsi) for either order of the two responses.
@@ -196,84 +180,39 @@ bool add_chi_column(
     return true;
 }
 
-/// star average of the partial tensors: eps += (1/n_star) R chi(k) R^T
-void star_average_eps(
-    const std::vector<std::vector<DFPT_Q0::StarMember>> &stars, const std::vector<ModuleBase::matrix> &chi_k,
-    ModuleBase::matrix &eps)
-{
-    const int nk = static_cast<int>(stars.size());
-    for (int ik = 0; ik < nk; ++ik)
-    {
-        const double inv_nstar = 1.0 / static_cast<double>(stars[ik].size());
-        for (size_t im = 0; im < stars[ik].size(); ++im)
-        {
-            double rot[9];
-            DFPT_Q0::rotate_tensor(stars[ik][im].cart, chi_k[ik], rot);
-            for (int a = 0; a < 3; ++a)
-            {
-                for (int b = 0; b < 3; ++b)
-                {
-                    eps(a, b) += inv_nstar * rot[3 * a + b];
-                }
-            }
-        }
-    }
-}
-
-/// star-credit the atom-resolved partials: the partial at member Rk is
-/// R chi(k) R^T and is credited to the image atom R(iat)
-void credit_star_born(
+/// Average the local electronic tensor over the star. A displacement
+/// contributes to its image atom, a field to the same macroscopic tensor.
+void add_star(
     const std::vector<std::vector<DFPT_Q0::StarMember>> &stars,
     const std::vector<ModuleBase::matrix> &chi_k,
-    int iat,
-    std::vector<ModuleBase::matrix> &zacc)
+    int atom,
+    bool electric_field,
+    ModuleBase::matrix &chi)
 {
-    const int nk = static_cast<int>(stars.size());
-    for (int ik = 0; ik < nk; ++ik)
+    for (size_t ik = 0; ik < stars.size(); ++ik)
     {
-        const double inv_nstar = 1.0 / static_cast<double>(stars[ik].size());
-        for (size_t im = 0; im < stars[ik].size(); ++im)
+        const double weight = 1.0 / static_cast<double>(stars[ik].size());
+        for (const DFPT_Q0::StarMember &member : stars[ik])
         {
-            const DFPT_Q0::StarMember &mem = stars[ik][im];
-            const int jat = (mem.atom_map.empty()) ? iat : mem.atom_map[iat];
-            double rot[9];
-            DFPT_Q0::rotate_tensor(mem.cart, chi_k[ik], rot);
-            for (int a = 0; a < 3; ++a)
+            const bool permute = !electric_field && !member.atom_map.empty();
+            const int image = permute ? member.atom_map[atom] : atom;
+            double rotated[tensor_size];
+            DFPT_Q0::rotate_tensor(member.cart, chi_k[ik], rotated);
+            double *target = chi.c + image * tensor_size;
+            for (int entry = 0; entry < tensor_size; ++entry)
             {
-                for (int d = 0; d < 3; ++d)
-                {
-                    zacc[jat](a, d) += inv_nstar * rot[3 * a + d];
-                }
+                target[entry] += weight * rotated[entry];
             }
         }
     }
 }
 
-/// Finish all tensors before publishing any atom, including the ionic diagonal.
-bool store_born(const UnitCell &ucell, std::vector<ModuleBase::matrix> &zstar, DFPT_PW_Data &response)
+bool finite_tensor(const ModuleBase::matrix &chi)
 {
-    for (int iat = 0; iat < ucell.nat; ++iat)
-    {
-        const int it = ucell.iat2it[iat];
-        const double zion = ucell.atoms[it].ncpp.zv;
-        for (int a = 0; a < 3; ++a)
-        {
-            for (int d = 0; d < 3; ++d)
-            {
-                double &charge = zstar[iat](a, d);
-                charge = -2.0 * charge + (a == d ? zion : 0.0);
-                if (!std::isfinite(charge))
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    for (int iat = 0; iat < ucell.nat; ++iat)
-    {
-        response.set_born(iat, zstar[iat]);
-    }
-    return true;
+    const int entries = chi.nr * chi.nc;
+    const double *first = chi.c;
+    const double *last = first + entries;
+    return std::all_of(first, last, [](double value) { return std::isfinite(value); });
 }
 
 } // namespace
@@ -362,41 +301,103 @@ void DFPT_Q0::build_stars(int nk)
 void DFPT_Q0::rotate_tensor(const ModuleBase::Matrix3 &r, const ModuleBase::matrix &chi, double (&chi_rot)[9])
 {
     ModuleBase::TITLE("DFPT_Q0", "rotate_tensor");
-    ModuleBase::timer::start("DFPT_Q0", "rotate_tensor");
-    for (int a = 0; a < 3; ++a)
+    ModuleBase::timer::Scope timer("DFPT_Q0", "rotate_tensor");
+    const double cart[axes][axes] = {{r.e11, r.e12, r.e13}, {r.e21, r.e22, r.e23}, {r.e31, r.e32, r.e33}};
+    for (int a = 0; a < axes; ++a)
     {
-        for (int b = 0; b < 3; ++b)
+        for (int b = 0; b < axes; ++b)
         {
             double s = 0.0;
-            for (int ap = 0; ap < 3; ++ap)
+            for (int ap = 0; ap < axes; ++ap)
             {
-                for (int bp = 0; bp < 3; ++bp)
+                for (int bp = 0; bp < axes; ++bp)
                 {
-                    s += me(r, a, ap) * me(r, b, bp) * chi(ap, bp);
+                    s += cart[a][ap] * cart[b][bp] * chi(ap, bp);
                 }
             }
-            chi_rot[3 * a + b] = s;
+            chi_rot[axes * a + b] = s;
         }
     }
-    ModuleBase::timer::end("DFPT_Q0", "rotate_tensor");
 }
 
 bool DFPT_Q0::valid_basis(const ModuleBase::matrix &wg, const psi::Psi<std::complex<double>> *states) const
 {
-    const bool has_weights = wg.c != nullptr && wg.nr > 0 && wg.nc > 0;
-    if (!has_weights || !ucell_ || !pw_wfc_ || !pw_wfc_->npwk || pw_wfc_->nks != wg.nr)
+    if (!pw_wfc_)
     {
         return false;
     }
-    for (int ik = 0; ik < wg.nr; ++ik)
+    const DFPT_Pool pool(*pw_wfc_);
+    const int nk = pool.max(wg.nr);
+    const int bands = pool.max(wg.nc);
+    const int atoms = ucell_ ? ucell_->nat : 0;
+    const int nat = pool.max(atoms);
+    const bool mesh = wg.c && wg.nr == nk && wg.nc == bands && nk > 0 && bands > 0;
+    const bool cell = ucell_ && atoms == nat && nat > 0 && nat <= std::numeric_limits<int>::max() / tensor_size;
+    const bool basis = pw_wfc_->npwk && pw_wfc_->nks == nk;
+    const bool psi_ok = !states || (states->get_nk() == nk && states->get_nbands() == bands &&
+                                       states->get_nbasis() >= pw_wfc_->npwk_max);
+    bool invalid = !mesh || !basis || !cell || !psi_ok;
+    bool empty = false;
+    for (int ik = 0; ik < nk && !invalid; ++ik)
     {
-        if (pw_wfc_->npwk[ik] <= 0 || pw_wfc_->npwk[ik] > pw_wfc_->npwk_max)
+        const int npw = pw_wfc_->npwk[ik];
+        invalid = npw < 0 || npw > pw_wfc_->npwk_max;
+        empty = empty || npw == 0;
+    }
+    if (pool.any(invalid))
+    {
+        return false;
+    }
+    // Local G lists may be empty, but every k must have a global basis.
+    if (pool.any(empty))
+    {
+        for (int ik = 0; ik < nk; ++ik)
         {
-            return false;
+            if (pool.max(pw_wfc_->npwk[ik]) == 0)
+            {
+                return false;
+            }
         }
     }
-    return !states ||
-           (states->get_nk() == wg.nr && states->get_nbands() == wg.nc && states->get_nbasis() >= pw_wfc_->npwk_max);
+    return true;
+}
+
+bool DFPT_Q0::electronic_chi(
+    const ModuleBase::matrix &wg,
+    const DFPT_PW_Data &response,
+    bool electric_field,
+    ModuleBase::matrix &chi)
+{
+    const DFPT_Pool pool(*pw_wfc_);
+    const PositionAxes pos = position_axes(response);
+    const int tensors = electric_field ? 1 : ucell_->nat;
+    bool valid = valid_position(*pw_wfc_, wg, pos);
+    build_stars(wg.nr);
+    const ModuleBase::matrix zero(axes, axes);
+    std::vector<ModuleBase::matrix> chi_k(wg.nr, zero);
+    for (int iat = 0; iat < tensors && valid; ++iat)
+    {
+        for (int dir = 0; dir < axes && valid; ++dir)
+        {
+            const DFPT_PW_Data::DpsiView column =
+                electric_field ? response.field_leg(dir) : response.disp_leg(iat, dir);
+            valid = add_chi_column(*pw_wfc_, wg, pos, column, dir, chi_k);
+        }
+        if (valid)
+        {
+            add_star(stars_, chi_k, iat, electric_field, chi);
+        }
+    }
+    // Star averaging and the image permutation are linear. Sum only the
+    // electronic entries once, after every shard has finished every atom.
+    const bool failed = !valid || !finite_tensor(chi);
+    if (pool.any(failed))
+    {
+        return false;
+    }
+    const int count = tensors * tensor_size;
+    pool.sum(chi.c, count);
+    return true;
 }
 
 bool DFPT_Q0::compute_eps(const ModuleBase::matrix &wg, DFPT_PW_Data &response)
@@ -408,45 +409,30 @@ bool DFPT_Q0::compute_eps(const ModuleBase::matrix &wg, DFPT_PW_Data &response)
     {
         return false;
     }
-    const int nk = wg.nr;
-    const PositionAxes pos = position_axes(response);
-    if (!valid_position(*pw_wfc_, wg, pos))
+    const DFPT_Pool pool(*pw_wfc_);
+    const double volume = ucell_->omega;
+    const bool bad_volume = !std::isfinite(volume) || volume <= 0.0;
+    if (pool.any(bad_volume))
     {
         return false;
     }
-    std::vector<ModuleBase::matrix> chi_k(nk, ModuleBase::matrix(3, 3, true));
-    for (int b = 0; b < 3; ++b)
+    ModuleBase::matrix eps(axes, axes);
+    const bool electric_field = true;
+    if (!electronic_chi(wg, response, electric_field, eps))
     {
-        const DFPT_PW_Data::DpsiView field = response.field_leg(b);
-        if (!add_chi_column(*pw_wfc_, wg, pos, field, b, chi_k))
-        {
-            return false;
-        }
+        return false;
     }
-    build_stars(nk);
-    ModuleBase::matrix eps(3, 3, true);
-    // wg carries the full k weight (star size included) times the spin
-    // factor 2, so the star-averaged partials sum to the complete
-    // Brillouin-zone average: no extra 1/nk normalization
-    star_average_eps(stars_, chi_k, eps);
-    for (int a = 0; a < 3; ++a)
+    // Ry convention. wg already includes spin and the star multiplicity.
+    const double scale = -16.0 * ModuleBase::PI / volume;
+    eps *= scale;
+    for (int a = 0; a < axes; ++a)
     {
-        for (int b = 0; b < 3; ++b)
-        {
-            // 16 pi / Omega: QE dielec.f90 form eps = 1 - 4*(4pi/Omega)*wk*
-            // Re<Y^a|dpsi^E,b> (validated against QE 7.2 Si to 0.06%:
-            // 23.6825 here vs 23.6685 QE)
-            double &epsilon = eps(a, b);
-            epsilon *= -16.0 * ModuleBase::PI / ucell_->omega;
-            if (a == b)
-            {
-                epsilon += 1.0;
-            }
-            if (!std::isfinite(epsilon))
-            {
-                return false;
-            }
-        }
+        eps(a, a) += 1.0;
+    }
+    const bool invalid = !finite_tensor(eps);
+    if (pool.any(invalid))
+    {
+        return false;
     }
     response.set_dielectric(eps);
     return true;
@@ -462,30 +448,39 @@ bool DFPT_Q0::compute_born(
     {
         return false;
     }
-    const int nk = wg.nr;
+    const DFPT_Pool pool(*pw_wfc_);
     const int nat = ucell_->nat;
-    const PositionAxes pos = position_axes(response);
-    if (nat <= 0 || !valid_position(*pw_wfc_, wg, pos))
+    const int modes = axes * nat;
+    ModuleBase::matrix charges(modes, axes);
+    const bool electric_field = false;
+    if (!electronic_chi(wg, response, electric_field, charges))
     {
         return false;
     }
-    build_stars(nk);
-    std::vector<ModuleBase::matrix> zacc(nat, ModuleBase::matrix(3, 3, true));
+    charges *= -2.0;
     for (int iat = 0; iat < nat; ++iat)
     {
-        std::vector<ModuleBase::matrix> chi_k(nk, ModuleBase::matrix(3, 3, true));
-        for (int idir = 0; idir < 3; ++idir)
+        const int it = ucell_->iat2it[iat];
+        const double zion = ucell_->atoms[it].ncpp.zv;
+        for (int a = 0; a < axes; ++a)
         {
-            const DFPT_PW_Data::DpsiView disp = response.disp_leg(iat, idir);
-            if (!add_chi_column(*pw_wfc_, wg, pos, disp, idir, chi_k))
-            {
-                return false;
-            }
+            const int row = axes * iat + a;
+            charges(row, a) += zion;
         }
-        credit_star_born(stars_, chi_k, iat, zacc);
     }
-
-    return store_born(*ucell_, zacc, response);
+    const bool invalid = !finite_tensor(charges);
+    if (pool.any(invalid))
+    {
+        return false;
+    }
+    ModuleBase::matrix born(axes, axes);
+    for (int iat = 0; iat < nat; ++iat)
+    {
+        const double *atom = charges.c + tensor_size * iat;
+        std::copy_n(atom, tensor_size, born.c);
+        response.set_born(iat, born);
+    }
+    return true;
 }
 
 } // namespace ModuleDFPT
