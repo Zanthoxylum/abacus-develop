@@ -1,5 +1,6 @@
 #include "dfpt_stern.h"
 
+#include "source_base/module_external/blas_connector.h"
 #include "source_base/timer.h"
 #include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
@@ -73,14 +74,9 @@ double DFPT_Stern::vector_norm(const std::vector<std::complex<double>> &field_g,
     {
         return std::sqrt(norm2);
     }
-    double local_norm = 0.0;
-    for (const std::complex<double> &coeff : field_g)
-    {
-        const double real_part = coeff.real();
-        const double imag_part = coeff.imag();
-        local_norm = std::hypot(local_norm, real_part);
-        local_norm = std::hypot(local_norm, imag_part);
-    }
+    const int npw_local = static_cast<int>(field_g.size());
+    const int unit_stride = 1;
+    const double local_norm = npw_local == 0 ? 0.0 : BlasConnector::nrm2(npw_local, field_g.data(), unit_stride);
     const double scale = pool_.max(local_norm);
     if (scale == 0.0)
     {
