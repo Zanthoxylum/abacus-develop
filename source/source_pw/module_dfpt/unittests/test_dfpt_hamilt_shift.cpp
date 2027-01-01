@@ -422,14 +422,9 @@ void check_pw_slabs(int nz, int nk, int block_z)
         }
         // Each k point must exercise the change of G ownership on these distributed grids.
         const int n_remote_g = pool.sum(remote_g);
-        if (ranks == single_rank)
-        {
-            EXPECT_EQ(n_remote_g, 0);
-        }
-        else
-        {
-            EXPECT_GT(n_remote_g, 0);
-        }
+        const bool remote_expected = ranks > single_rank;
+        const bool has_remote_g = n_remote_g > 0;
+        EXPECT_EQ(has_remote_g, remote_expected) << n_remote_g;
         const bool bad_owners = failed_in_pool(pool);
         ASSERT_FALSE(bad_owners);
         check_hpsi(op, kpoints[ik]);
@@ -437,16 +432,19 @@ void check_pw_slabs(int nz, int nk, int block_z)
         check_pw_fft(pool, rho, wfc, op, ik, density_g, phase, zero);
         const std::complex<double> offset(0.75, -0.5);
         check_pw_fft(pool, rho, wfc, op, ik, density_g, phase, offset);
+
+        const ModuleBase::Vector3<double> q_cart(0.375, -0.25, 0.25);
+        const ModuleBase::Vector3<double> kq_cart = kpoints[ik] + q_cart;
+        op.set_context(q_cart, ik);
+        const std::vector<ModuleBase::Vector3<double>> &shifted_g = basis.get_gcar_all();
+        check_sphere(pool, rho, shifted_g, kq_cart, wave_cutoff);
+        check_hpsi(op, kq_cart);
     }
 }
 
 TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
 {
     const ModuleBase::CommunicationDomain pool = ModuleBase::world_comm_domain();
-    if (pool.size() != single_rank)
-    {
-        GTEST_SKIP() << "The finite-q sphere uses a single-rank charge FFT.";
-    }
     const int grid_n = 16;
     const int ik = 0;
     const ModuleBase::Matrix3 cell(1, 0, 0.25, 0, 1, 0, 0, 0, 1.5);
@@ -463,11 +461,15 @@ TEST(DFPTHamiltShift, SmallFiniteQUsesShiftedKineticEnergyInObliqueCell)
     op.set_context(q_cart, ik);
     const ModuleDFPT::DFPT_KQ_Basis &basis = op.basis();
     const int npw = op.dimension();
-    ASSERT_GT(npw, 0);
+    const int pool_npw = pool.sum(npw);
+    ASSERT_GT(pool_npw, 0);
     const ModuleBase::Vector3<double> kq = basis.get_kplusq();
     EXPECT_EQ(kq, kq_cart);
     const std::complex<double> psi_amp(0.5, -0.25);
     const std::vector<std::complex<double>> psi_g(npw, psi_amp);
+    const double v_expect = op.debug_v_wfc(psi_g);
+    const double exact_v = npw * v_mean * std::norm(psi_amp);
+    EXPECT_NEAR(v_expect, exact_v, tolerance);
     const std::vector<std::complex<double>> hpsi_g = shifted_psi(op, psi_g);
     for (int ig = 0; ig < npw; ++ig)
     {

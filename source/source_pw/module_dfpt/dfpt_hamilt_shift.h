@@ -67,8 +67,8 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     /// Sum once over the wavefunction pool to obtain the energy in Ry.
     double debug_t_vnl(const std::vector<std::complex<double>> &x) const;
 
-    /// Local contribution to <x|V|x> in the ground-state k basis.
-    double debug_v_wfc(const std::vector<std::complex<double>> &x) const;
+    /// Local contribution to <x|V|x> in the active k+q basis.
+    double debug_v_wfc(const std::vector<std::complex<double>> &psi_g) const;
 
   private:
     const UnitCell *ucell_ = nullptr;
@@ -93,7 +93,7 @@ class DFPT_HamiltShift : public DFPT_Stern::LinearOperator
     mutable std::vector<std::complex<double>> becp_;
     mutable std::vector<std::complex<double>> dbecp_;
 
-    int ik_cache_ = 0;
+    void add_local_v(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const;
 };
 
 } // namespace ModuleDFPT

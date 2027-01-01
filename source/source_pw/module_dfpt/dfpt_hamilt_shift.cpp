@@ -94,7 +94,6 @@ void DFPT_HamiltShift::set_context(const ModuleBase::Vector3<double> &q_cart, in
         ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing both FFT bases.");
     }
     kq_.init(pw_wfc_, pw_rho_, q_cart, k_idx);
-    ik_cache_ = k_idx;
     const int npw = kq_.get_npwk();
 
     const bool slab_ok = nrxx_ >= 0 && nrxx_ == pw_rho_->nrxx;
@@ -139,6 +138,19 @@ int DFPT_HamiltShift::dimension() const
     return kq_.get_npwk();
 }
 
+void DFPT_HamiltShift::add_local_v(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const
+{
+    // The k+q Bloch phases cancel in the local potential product.
+    std::complex<double> *psi_r = psi_work_r_.data();
+    kq_.recip2real(psi_g, psi_r);
+    for (int ir = 0; ir < nrxx_; ++ir)
+    {
+        psi_r[ir] *= veff_r_[ir];
+    }
+    const bool accumulate = true;
+    kq_.real2recip(psi_r, hpsi_g, accumulate);
+}
+
 void DFPT_HamiltShift::apply(const std::complex<double> *psi_g, std::complex<double> *hpsi_g) const
 {
     ModuleBase::TITLE("DFPT_HamiltShift", "apply");
@@ -146,7 +158,7 @@ void DFPT_HamiltShift::apply(const std::complex<double> *psi_g, std::complex<dou
     const int npw = kq_.get_npwk();
     const DFPT_Pool pool(*pw_wfc_);
     const bool missing_vec = !psi_g || !hpsi_g;
-    const bool invalid = npw <= 0 || missing_vec;
+    const bool invalid = !kq_.is_valid() || (npw > 0 && missing_vec);
     if (pool.any(invalid))
     {
         ModuleBase::WARNING_QUIT("DFPT_HamiltShift", "Missing shifted Hamiltonian input or output.");
@@ -156,16 +168,7 @@ void DFPT_HamiltShift::apply(const std::complex<double> *psi_g, std::complex<dou
     {
         hpsi_g[igl] = (tpiba2_ * kq_.get_gk2(igl) - shift_) * psi_g[igl];
     }
-    // local effective potential: phase-free FFT convolution on the shared
-    // grid (the k+q Bloch phases cancel in the product)
-    std::complex<double> *psi_r = psi_work_r_.data();
-    kq_.recip2real(psi_g, psi_r);
-    for (int ir = 0; ir < nrxx_; ++ir)
-    {
-        psi_r[ir] *= veff_r_[ir];
-    }
-    const bool add_local_v = true;
-    kq_.real2recip(psi_r, hpsi_g, add_local_v);
+    add_local_v(psi_g, hpsi_g);
     // nonlocal part with the cached k+q projectors
     for (int iat = 0; iat < ucell_->nat; ++iat)
     {
@@ -267,27 +270,24 @@ double DFPT_HamiltShift::debug_t_vnl(const std::vector<std::complex<double>> &x)
     return ekin + vnl;
 }
 
-double DFPT_HamiltShift::debug_v_wfc(const std::vector<std::complex<double>> &x) const
+double DFPT_HamiltShift::debug_v_wfc(const std::vector<std::complex<double>> &psi_g) const
 {
     ModuleBase::TITLE("DFPT_HamiltShift", "debug_v_wfc");
     ModuleBase::timer::start("DFPT_HamiltShift", "debug_v_wfc");
     const int npw = kq_.get_npwk();
-    std::vector<std::complex<double>> ur(nrxx_, std::complex<double>(0.0, 0.0));
-    pw_wfc_->recip2real(x.data(), ur.data(), ik_cache_);
-    for (int ir = 0; ir < nrxx_; ++ir)
+    const bool wave_ok = kq_.is_valid() && psi_g.size() == static_cast<size_t>(npw);
+    check_fft(*pw_wfc_, wave_ok, "Shifted wavefunction does not match the local k+q basis.");
+    std::vector<std::complex<double>> vpsi_g(npw);
+    const std::complex<double> *psi = psi_g.data();
+    std::complex<double> *vpsi = vpsi_g.data();
+    add_local_v(psi, vpsi);
+    double v_expect = 0.0;
+    for (int ig = 0; ig < npw; ++ig)
     {
-        ur[ir] *= veff_r_[ir];
-    }
-    std::vector<std::complex<double>> xg(pw_wfc_->npwk[ik_cache_], std::complex<double>(0.0, 0.0));
-    pw_wfc_->real2recip(ur.data(), xg.data(), ik_cache_);
-    std::complex<double> dot(0.0, 0.0);
-    const int n = std::min(static_cast<int>(xg.size()), npw);
-    for (int igl = 0; igl < n; ++igl)
-    {
-        dot += std::conj(x[igl]) * xg[igl];
+        v_expect += psi_g[ig].real() * vpsi_g[ig].real() + psi_g[ig].imag() * vpsi_g[ig].imag();
     }
     ModuleBase::timer::end("DFPT_HamiltShift", "debug_v_wfc");
-    return dot.real();
+    return v_expect;
 }
 
 } // namespace ModuleDFPT

@@ -74,7 +74,7 @@ void DFPT_Rho::add_band_(
     std::vector<std::complex<double>> &a_r)
 {
     const int npwk = kq.get_npwk();
-    const bool dpsi_ok = npwk > 0 && dpsi.size() == static_cast<size_t>(npwk);
+    const bool dpsi_ok = kq.is_valid() && dpsi.size() == static_cast<size_t>(npwk);
     check_fft(*pw_wfc_, dpsi_ok, "Occupied response does not match the local k+q basis.");
     std::vector<std::complex<double>> u_r(pw_rho_->nrxx);
     std::vector<std::complex<double>> d_r(pw_rho_->nrxx);

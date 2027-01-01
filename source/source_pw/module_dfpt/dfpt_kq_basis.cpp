@@ -9,6 +9,8 @@
 #include "source_basis/module_pw/pw_basis.h"
 #include "source_basis/module_pw/pw_basis_k.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace ModuleDFPT
@@ -24,8 +26,8 @@ enum FftError
     real_basis,
     wrong_mesh,
     wrong_slab,
-    finite_q,
-    wrong_order,
+    bad_map,
+    bad_sphere,
     invalid_k
 };
 
@@ -36,7 +38,7 @@ void check_error(const DFPT_Pool &pool, FftError local_error)
     {
         const char *messages[] = {"", "Missing wavefunction or charge basis.", "Incompatible FFT pools.",
             "Expected complex FFT bases.", "Incompatible FFT grid dimensions.", "Incompatible real-space FFT slabs.",
-            "Only Gamma supports distributed response transforms.", "Inconsistent k-point order within the FFT pool.",
+            "Invalid or duplicate charge FFT index.", "Invalid or inconsistent k, q, cutoff or reciprocal lattice.",
             "Invalid k index or missing local plane waves."};
         ModuleBase::WARNING_QUIT("DFPT response FFT", messages[pool_error]);
     }
@@ -117,7 +119,33 @@ FftError grid_error(const ModulePW::PW_Basis_K *wfc, const ModulePW::PW_Basis *r
     return slabs_ok ? grid_ok : wrong_slab;
 }
 
-void check_k_point(const ModulePW::PW_Basis_K &wfc, int ik, bool gamma)
+// Invert the local stick and harmonic maps without overwriting a previous owner.
+bool invert_fft_map(const int *cells, int count, std::vector<int> &local_index)
+{
+    const int capacity = static_cast<int>(local_index.size());
+    if (count > capacity)
+    {
+        return false;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        const int cell = cells[i];
+        if (cell < 0 || cell >= capacity || local_index[cell] >= 0)
+        {
+            return false;
+        }
+        local_index[cell] = i;
+    }
+    return true;
+}
+
+void check_k_point(
+    const DFPT_Pool &pool,
+    const ModulePW::PW_Basis_K &wfc,
+    int ik,
+    const ModuleBase::Vector3<double> &q,
+    const ModuleBase::Matrix3 &g,
+    bool map_ok)
 {
     const bool in_range = ik >= 0 && ik < wfc.nks;
     const bool has_k = wfc.kvec_c && wfc.npwk;
@@ -126,32 +154,40 @@ void check_k_point(const ModulePW::PW_Basis_K &wfc, int ik, bool gamma)
     const bool valid_width = npw_k > 0 && npw_k <= wfc.npwk_max;
     const bool k_arrays = wfc.gcar && wfc.gk2 && wfc.igl2isz_k && wfc.is2fftixy;
     const bool has_pw = valid_width && k_arrays;
-    const DFPT_Pool pool(wfc);
-    FftError error = has_pw ? grid_ok : invalid_k;
+    // The count reduction below needs an identical sphere and Miller order on all ranks.
+    const ModuleBase::Vector3<double> k = valid_k ? wfc.kvec_c[ik] : ModuleBase::Vector3<double>();
+    const double sphere[] = {static_cast<double>(ik), k.x, k.y, k.z, q.x, q.y, q.z, wfc.gk_ecut, g.e11, g.e12, g.e13,
+        g.e21, g.e22, g.e23, g.e31, g.e32, g.e33};
+    const int fields = sizeof(sphere) / sizeof(sphere[0]);
+    FftError error = map_ok ? grid_ok : bad_map;
+    for (const double value : sphere)
+    {
+        if (!std::isfinite(value))
+        {
+            error = bad_sphere;
+        }
+    }
     if (pool.size() > 1)
     {
-        // Only rank zero contributes. Invalid local indices still join both reductions.
-        const int k_fields = 4;
-        double ref_k[k_fields] = {};
-        const ModuleBase::Vector3<double> k = valid_k ? wfc.kvec_c[ik] : ModuleBase::Vector3<double>();
+        double reference[fields] = {};
         if (pool.rank() == 0)
         {
-            ref_k[0] = ik;
-            ref_k[1] = k.x;
-            ref_k[2] = k.y;
-            ref_k[3] = k.z;
+            std::copy_n(sphere, fields, reference);
         }
-        pool.sum(ref_k, k_fields);
-        const ModuleBase::Vector3<double> pool_k(ref_k[1], ref_k[2], ref_k[3]);
-        const bool same_k = ik == ref_k[0] && k == pool_k;
-        if (has_pw && !same_k)
+        pool.sum(reference, fields);
+        const double *end = sphere + fields;
+        if (!std::equal(sphere, end, reference))
         {
-            error = wrong_order;
+            error = bad_sphere;
         }
-        if (error == grid_ok && !gamma)
-        {
-            error = finite_q;
-        }
+    }
+    if (wfc.gk_ecut < 0)
+    {
+        error = bad_sphere;
+    }
+    if (!has_pw)
+    {
+        error = invalid_k;
     }
     check_error(pool, error);
 }
@@ -285,14 +321,6 @@ void DFPT_KQ_Basis::init(
     }
 
     check_pw_grids(pw_wfc, pw_rho);
-    const ModuleBase::Vector3<double> gamma_q;
-    const bool gamma = q_cart == gamma_q;
-    check_k_point(*pw_wfc, ik, gamma);
-    pw_wfc_ = pw_wfc;
-    pw_rho_ = pw_rho;
-    const ModuleBase::Vector3<double> k_c = pw_wfc_->kvec_c[ik];
-    kplusq_c_ = k_c + q_cart;
-
     // Only local charge sticks need a z lookup. A remote stick has no
     // local charge index, but its wavefunction still enters the k FFT.
     const int nxy = pw_rho->nx * pw_rho->ny;
@@ -300,19 +328,21 @@ void DFPT_KQ_Basis::init(
     const int local_cells = pw_rho->nst * nz;
     const int absent = -1;
     std::vector<int> rho_stick(nxy, absent);
-    for (int is = 0; is < pw_rho->nst; ++is)
-    {
-        rho_stick[pw_rho->is2fftixy[is]] = is;
-    }
     std::vector<int> ig_by_isz(local_cells, absent);
-    for (int ig = 0; ig < pw_rho->npw; ++ig)
-    {
-        ig_by_isz[pw_rho->ig2isz[ig]] = ig;
-    }
+    const bool sticks_ok = invert_fft_map(pw_rho->is2fftixy, pw_rho->nst, rho_stick);
+    const bool modes_ok = invert_fft_map(pw_rho->ig2isz, pw_rho->npw, ig_by_isz);
+    const bool map_ok = sticks_ok && modes_ok;
+    const DFPT_Pool pool(*pw_wfc);
+    check_k_point(pool, *pw_wfc, ik, q_cart, pw_rho->G, map_ok);
+    pw_wfc_ = pw_wfc;
+    pw_rho_ = pw_rho;
+    const ModuleBase::Vector3<double> k_c = pw_wfc_->kvec_c[ik];
+    kplusq_c_ = k_c + q_cart;
 
     // Gamma is canonicalized before Cartesian conversion. Use the same
     // ordering as the occupied states and the electric-field response.
-    if (gamma)
+    const ModuleBase::Vector3<double> gamma_q;
+    if (q_cart == gamma_q)
     {
         wfc_k_ = ik;
         const int npwk_k = pw_wfc_->npwk[ik];
@@ -333,18 +363,11 @@ void DFPT_KQ_Basis::init(
         return;
     }
 
-    // single-source enumeration over the full shared FFT cell: every integer
-    // G with |G + (k+q)|^2 <= gk_ecut is a member of the k+q ball, and each
-    // is carried by exactly one FFT cell (the half-space wrap makes the
-    // cell-to-G map bijective), so scanning the whole cell space counts the
-    // ball exactly -- no dependence on the ball layout of either
-    // ground-state grid. A member whose cell carries no local charge-grid G
-    // would break the veff convolution (kq2rho = -1); with ecutrho >= 4
-    // ecutwfc and q inside the first Brillouin zone the charge ball has
-    // twice the radius and carries every member, and the orphan counter
-    // turns any violation into an explicit quit instead of a silent
-    // coefficient zeroing.
-    int orphan = 0;
+    // Enumerate the full FFT box in the same order on every rank. Store coefficients
+    // only on the local charge sticks, including the positive Nyquist cell once.
+    const bool distributed = pool.size() > 1;
+    std::vector<double> owners;
+    const char *missing = "Missing charge-grid G in the k+q sphere. Check ecutrho.";
     const double ball_cut2 = pw_wfc_->gk_ecut;
     const int hw_x = static_cast<int>(pw_wfc_->nx / 2) + 1;
     const int hw_y = static_cast<int>(pw_wfc_->ny / 2) + 1;
@@ -367,9 +390,17 @@ void DFPT_KQ_Basis::init(
                     continue;
                 }
                 const int ig = rho_is < 0 ? absent : ig_by_isz[rho_is * nz + iz];
-                if (ig < 0)
+                const bool owns_g = ig >= 0;
+                if (distributed)
                 {
-                    ++orphan;
+                    owners.push_back(owns_g);
+                }
+                else if (!owns_g)
+                {
+                    ModuleBase::WARNING_QUIT("DFPT_KQ_Basis::init", missing);
+                }
+                if (!owns_g)
+                {
                     continue;
                 }
                 gcar_.push_back(gcar);
@@ -378,13 +409,20 @@ void DFPT_KQ_Basis::init(
             }
         }
     }
-    if (orphan > 0)
+    if (!owners.empty())
     {
-        ModuleBase::WARNING_QUIT(
-            "DFPT_KQ_Basis::init", "the k+q ball contains " + std::to_string(orphan) +
-                                       " plane waves whose FFT cell carries no charge-grid G; "
-                                       "increase ecutrho (>= 4 x ecutwfc covers any q inside the "
-                                       "first Brillouin zone).");
+        // One exact zero or one per in-sphere G. Even empty local spheres participate.
+        const int sphere_size = static_cast<int>(owners.size());
+        double *counts = owners.data();
+        pool.sum(counts, sphere_size);
+        for (const double count : owners)
+        {
+            if (count != 1)
+            {
+                const char *reason = count == 0 ? missing : "Duplicate charge-grid G in the k+q sphere.";
+                ModuleBase::WARNING_QUIT("DFPT_KQ_Basis::init", reason);
+            }
+        }
     }
     npwk_ = static_cast<int>(gcar_.size());
     ModuleBase::timer::end("DFPT_KQ_Basis", "init");

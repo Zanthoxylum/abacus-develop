@@ -39,7 +39,8 @@ void check_occ_fft(
  * At Gamma the response uses the exact ground-state order and the k-indexed
  * wavefunction FFT. Charge and wavefunction sticks may have different owners.
  * At finite q the shifted sphere is enumerated on the shared grid and its
- * coefficients are mapped through charge FFT cells on a single rank.
+ * coefficients follow the unique owner of each charge FFT cell.
+ * A rank without shifted waves still participates in both transforms.
  * Both complex bases must have identical real-space slabs.
  */
 class DFPT_KQ_Basis
@@ -94,7 +95,7 @@ class DFPT_KQ_Basis
     const ModulePW::PW_Basis_K *pw_wfc_ = nullptr; ///< ground-state k-basis
     const ModulePW::PW_Basis *pw_rho_ = nullptr;
     int wfc_k_ = -1; ///< nonnegative only when the response uses the ground-state order
-    mutable std::vector<std::complex<double>> rho_work_; ///< single-rank shifted sphere only
+    mutable std::vector<std::complex<double>> rho_work_; ///< local charge harmonics at finite q
     ModuleBase::Vector3<double> kplusq_c_;               ///< k+q in Cartesian coordinates
     int npwk_ = 0;                                       ///< number of k+q plane waves
     std::vector<int> ig_rho_;                            ///< k+q index -> charge-grid G index

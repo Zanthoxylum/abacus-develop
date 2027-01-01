@@ -71,8 +71,13 @@ including at finite external q. Charge fields keep their own FFT. The
 two bases share real-space slabs but can distribute G vectors differently.
 The pool checks the k-point order and occupied-band mask before the
 corresponding transforms. Each rank needs a usable pool communicator.
-An empty real-space slab is valid even though each k must have local plane
-waves. Production calculations still require a single rank.
+An empty real-space slab is valid. Each incident electronic k still
+requires local plane waves.
+
+For a finite q the response basis enumerates the shifted sphere on the
+full FFT grid. Each G in the sphere must belong to exactly one charge
+FFT stick in the pool. Ranks without local shifted waves still join the
+transforms. Production calculations still require a single rank.
 
 Actual GS sampling facts are passed explicitly during initialization.
 For symmetry 0, compare the original and stored MP counts. For symmetry 1,
